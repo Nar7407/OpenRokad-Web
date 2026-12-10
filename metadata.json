@@ -1,0 +1,6 @@
+{
+  "name": "KhataPanna — Indian Bahi-Khata, GST Billing & Inventory",
+  "description": "Offline-first Indian-style accounting, Rokad Panna cashbook, ultra-fast GST billing, inventory, and Fardi collection web application.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,1036 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  BookOpen,
+  Calculator,
+  CheckCircle2,
+  GitMerge,
+  Mail,
+  MessageCircle,
+  Pencil,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type {
+  AccountingNotation,
+  CompanySettings,
+  DealerType,
+  Invoice,
+  JournalEntry,
+  Language,
+  Party,
+  PartyRole,
+  RokadEntry,
+  UserRoleProfile,
+} from '../types/models';
+import { computeFardiAging, computePartyLedger } from '../engine/accounting';
+import {
+  simulatePartyInterest,
+  validateAndLookupGstin,
+  type SandboxLedgerLine,
+} from '../engine/erpEngines';
+import {
+  generateId,
+  mergeDuplicateParties,
+  saveParty,
+  saveRokadEntry,
+} from '../db/database';
+import {
+  formatDisplayDate,
+  formatINR,
+  INDIAN_STATES,
+  todayISO,
+} from '../i18n/translations';
+
+interface PartiesFardiViewProps {
+  lang: Language;
+  notation: AccountingNotation;
+  settings: CompanySettings;
+  activeUser: UserRoleProfile;
+  parties: Party[];
+  invoices: Invoice[];
+  rokadEntries: RokadEntry[];
+  journals: JournalEntry[];
+}
+
+export const PartiesFardiView: React.FC<PartiesFardiViewProps> = ({
+  lang,
+  notation,
+  settings,
+  activeUser,
+  parties,
+  invoices,
+  rokadEntries,
+  journals,
+}) => {
+  const [tab, setTab] = useState<'takada' | 'directory' | 'interest_sandbox' | 'alerts'>('takada');
+  const [search, setSearch] = useState('');
+  const [cityFilter, setCityFilter] = useState('ALL');
+  const [areaFilter, setAreaFilter] = useState('ALL');
+  const [selectedLedgerParty, setSelectedLedgerParty] = useState<Party | null>(null);
+  const [showAddParty, setShowAddParty] = useState(false);
+  const [editingPartyId, setEditingPartyId] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState('');
+
+  // Merge duplicate parties state
+  const [showMergeModal, setShowMergeModal] = useState(false);
+  const [mergeSourceId, setMergeSourceId] = useState('');
+  const [mergeTargetId, setMergeTargetId] = useState('');
+
+  // Add/Edit Party form state
+  const [name, setName] = useState('');
+  const [nameHi, setNameHi] = useState('');
+  const [alias, setAlias] = useState('');
+  const [role, setRole] = useState<PartyRole>('customer');
+  const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState('');
+  const [gstin, setGstin] = useState('');
+  const [dealerType, setDealerType] = useState<DealerType>('Regular');
+  const [stateCode, setStateCode] = useState(settings.stateCode || '08');
+  const [city, setCity] = useState('Jaipur');
+  const [area, setArea] = useState('');
+  const [accountHead, setAccountHead] = useState('Sundry Debtors');
+  const [creditLimitAmount, setCreditLimitAmount] = useState('50000');
+  const [creditLimitDays, setCreditLimitDays] = useState('30');
+  const [openingBalance, setOpeningBalance] = useState('0');
+  const [defaultDiscountExpr, setDefaultDiscountExpr] = useState('');
+  const [gstinLookupMsg, setGstinLookupMsg] = useState('');
+
+  // Interest Calculator & Non-Destructive Sandbox Simulator state
+  const [simPartyId, setSimPartyId] = useState<string>(parties[1]?.id ?? parties[0]?.id ?? '');
+  const [simMethod, setSimMethod] = useState<'mahajani' | 'simple'>('mahajani');
+  const [simRate, setSimRate] = useState<string>('1.5'); // 1.5%/mo Mahajani or 18%/yr Simple
+  const [simGraceDays, setSimGraceDays] = useState<string>('15');
+  const [simAsOfDate, setSimAsOfDate] = useState<string>(todayISO());
+  const [sandboxLines, setSandboxLines] = useState<SandboxLedgerLine[] | null>(null);
+  const [newSimDate, setNewSimDate] = useState(todayISO());
+  const [newSimDesc, setNewSimDesc] = useState('Hypothetical Part Payment');
+  const [newSimNaam, setNewSimNaam] = useState('0');
+  const [newSimJama, setNewSimJama] = useState('15000');
+
+  // SMS / Email / Festival Alerts template state
+  const [alertTemplateType, setAlertTemplateType] = useState<
+    'takada' | 'receipt' | 'offer' | 'festival'
+  >('takada');
+  const [customAlertText, setCustomAlertText] = useState(
+    `Greetings from ${settings.firmName}! Please let us know if you need any stock or account statement.`
+  );
+
+  const fardiRows = useMemo(
+    () => computeFardiAging(todayISO(), parties, invoices, rokadEntries, journals),
+    [parties, invoices, rokadEntries, journals]
+  );
+
+  const cities = useMemo(
+    () => Array.from(new Set(fardiRows.map((r) => r.party.city || 'Jaipur'))).sort(),
+    [fardiRows]
+  );
+  const areas = useMemo(
+    () => Array.from(new Set(fardiRows.map((r) => r.party.area || 'Main Market'))).sort(),
+    [fardiRows]
+  );
+
+  const filteredFardi = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return fardiRows.filter((row) => {
+      if (tab === 'takada' && row.netPending <= 0) return false;
+      if (cityFilter !== 'ALL' && (row.party.city || 'Jaipur') !== cityFilter) return false;
+      if (areaFilter !== 'ALL' && (row.party.area || 'Main Market') !== areaFilter) return false;
+      if (!q) return true;
+      return (
+        row.party.name.toLowerCase().includes(q) ||
+        row.party.nameHi.toLowerCase().includes(q) ||
+        row.party.alias.toLowerCase().includes(q) ||
+        row.party.phone.includes(q) ||
+        (row.party.city ?? '').toLowerCase().includes(q) ||
+        (row.party.area ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [fardiRows, search, tab, cityFilter, areaFilter]);
+
+  const totals = useMemo(() => {
+    let lena = 0, dena = 0, b0 = 0, b31 = 0, b60 = 0;
+    for (const r of fardiRows) {
+      if (r.netPending > 0) {
+        lena += r.netPending;
+        b0 += r.bucket0to30;
+        b31 += r.bucket31to60;
+        b60 += r.bucket60Plus;
+      } else if (r.netPending < 0) {
+        dena += Math.abs(r.netPending);
+      }
+    }
+    return { lena, dena, b0, b31, b60 };
+  }, [fardiRows]);
+
+  const ledgerData = useMemo(
+    () => (selectedLedgerParty ? computePartyLedger(selectedLedgerParty, journals) : null),
+    [selectedLedgerParty, journals]
+  );
+
+  // Build active Sandbox Lines from real party ledger unless user modified sandbox
+  const activeSimParty = parties.find((p) => p.id === simPartyId) ?? parties[1] ?? parties[0];
+  const realLedgerForSim: SandboxLedgerLine[] = useMemo(() => {
+    if (!activeSimParty) return [];
+    const ldg = computePartyLedger(activeSimParty, journals);
+    return ldg.rows.map((r, idx) => ({
+      id: `real_${idx}`,
+      date: r.date,
+      description: r.description,
+      naamAmount: r.naamAmount,
+      jamaAmount: r.jamaAmount,
+    }));
+  }, [activeSimParty, journals]);
+
+  const workingSandboxLines = sandboxLines ?? realLedgerForSim;
+
+  const interestResult = useMemo(
+    () =>
+      simulatePartyInterest(
+        workingSandboxLines,
+        simAsOfDate,
+        simMethod,
+        Number(simRate) || 0,
+        Number(simGraceDays) || 0
+      ),
+    [workingSandboxLines, simAsOfDate, simMethod, simRate, simGraceDays]
+  );
+
+  /** One-Click "Clear Party Account after Receiving Payment" Settlement */
+  async function handleClearPartyAccount(party: Party, pendingAmount: number) {
+    if (pendingAmount <= 0) return;
+    try {
+      await saveRokadEntry({
+        id: generateId('rkd'),
+        voucherNo: `SET-${Date.now().toString().slice(-3)}`,
+        date: todayISO(),
+        side: 'jama',
+        partyId: party.id,
+        partyName: party.name,
+        partyNameHi: party.nameHi,
+        cashAmount: pendingAmount,
+        discountAmount: 0,
+        interestOrExpenseAmount: 0,
+        interestExpenseLabel: '',
+        paymentChannel: 'cash',
+        narration: 'Full & Final Takada Account Settlement (Cleared)',
+        updated_at: Date.now(),
+      });
+      setFeedback(`Settled ${party.name} account (${formatINR(pendingAmount)} posted to Rokad Jama).`);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Unable to clear account.');
+    }
+  }
+
+  function handleGstinAutoFetch() {
+    const res = validateAndLookupGstin(gstin);
+    if (!res.valid) {
+      setGstinLookupMsg(res.error ?? 'Invalid GSTIN');
+      return;
+    }
+    setStateCode(res.stateCode);
+    setDealerType(res.dealerType);
+    if (res.suggestedLegalName && !name.trim()) setName(res.suggestedLegalName);
+    if (res.suggestedCity) setCity(res.suggestedCity);
+    setGstinLookupMsg(
+      res.checksumOk
+        ? `Verified GSTIN · ${res.stateName} (${res.stateCode}) · PAN ${res.pan} · ${res.dealerType}`
+        : `Format OK (${res.stateName}) · ${res.error}`
+    );
+  }
+
+  function openEditParty(p: Party) {
+    setEditingPartyId(p.id);
+    setName(p.name);
+    setNameHi(p.nameHi);
+    setAlias(p.alias);
+    setRole(p.role);
+    setPhone(p.phone);
+    setEmail(p.email ?? '');
+    setGstin(p.gstin);
+    setDealerType(p.dealerType ?? 'Regular');
+    setStateCode(p.stateCode);
+    setCity(p.city ?? 'Jaipur');
+    setArea(p.area ?? '');
+    setAccountHead(p.accountHead ?? 'Sundry Debtors');
+    setCreditLimitAmount(String(p.creditLimitAmount));
+    setCreditLimitDays(String(p.creditLimitDays));
+    setOpeningBalance(String(p.openingBalance));
+    setDefaultDiscountExpr(p.defaultDiscountExpr ?? '');
+    setGstinLookupMsg('');
+    setShowAddParty(true);
+  }
+
+  async function handleSaveParty(e: React.FormEvent) {
+    e.preventDefault();
+    if (!name.trim()) return;
+    const st = INDIAN_STATES.find((s) => s.code === stateCode);
+    await saveParty({
+      id: editingPartyId ?? generateId('pty'),
+      name: name.trim(),
+      nameHi: nameHi.trim() || name.trim(),
+      alias: alias.trim(),
+      role,
+      phone: phone.trim(),
+      whatsapp: phone.trim().length === 10 ? `91${phone.trim()}` : phone.trim(),
+      email: email.trim(),
+      gstin: gstin.trim().toUpperCase(),
+      dealerType,
+      stateCode,
+      stateName: st?.name ?? 'Rajasthan',
+      city: city.trim() || 'Jaipur',
+      area: area.trim() || 'Main Market',
+      accountHead: accountHead.trim() || 'Sundry Debtors',
+      address: `${area.trim() ? area.trim() + ', ' : ''}${city.trim()}`,
+      creditLimitAmount: Number(creditLimitAmount) || 0,
+      creditLimitDays: Number(creditLimitDays) || 30,
+      openingBalance: Number(openingBalance) || 0,
+      defaultDiscountExpr: defaultDiscountExpr.trim(),
+      updated_at: Date.now(),
+    });
+    setShowAddParty(false);
+    setEditingPartyId(null);
+    setFeedback(`Party "${name.trim()}" saved.`);
+  }
+
+  function buildReminderMessage(party: Party, pendingAmt: number): string {
+    if (alertTemplateType === 'festival' || alertTemplateType === 'offer') {
+      return `Namaste ${party.name} ji, ${customAlertText}`;
+    }
+    if (alertTemplateType === 'receipt') {
+      return `Namaste ${party.name}, thank you for your recent payment to ${settings.firmName}. Current balance: ${formatINR(pendingAmt)}.`;
+    }
+    return `Namaste ${party.name}, your Takada pending balance with ${settings.firmName} is ${formatINR(pendingAmt)}. Please pay via UPI (${settings.upiId}) or cash.`;
+  }
+
+  return (
+    <div className="space-y-2.5">
+      {/* Compact KPI Bar */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-2">
+        <div className="bg-white border border-[#CBD5E1] rounded px-3 py-2">
+          <div className="text-[11px] text-slate-500">
+            {notation === 'mahajani' ? 'Total Lena (Receivable)' : 'Total Receivables (Dr)'}
+          </div>
+          <div className="text-base font-bold font-mono tabular-nums text-[#047857]">
+            {formatINR(totals.lena)}
+          </div>
+        </div>
+        <div className="bg-white border border-[#CBD5E1] rounded px-3 py-2">
+          <div className="text-[11px] text-slate-500">
+            {notation === 'mahajani' ? 'Total Dena (Payable)' : 'Total Payables (Cr)'}
+          </div>
+          <div className="text-base font-bold font-mono tabular-nums text-[#B91C1C]">
+            {formatINR(totals.dena)}
+          </div>
+        </div>
+        <div className="bg-white border border-[#CBD5E1] rounded px-3 py-2">
+          <div className="text-[11px] text-slate-500">0–30 Days Pending</div>
+          <div className="text-base font-bold font-mono tabular-nums text-slate-900">
+            {formatINR(totals.b0)}
+          </div>
+        </div>
+        <div className="bg-white border border-[#CBD5E1] rounded px-3 py-2">
+          <div className="text-[11px] text-slate-500">31–60 Days Pending</div>
+          <div className="text-base font-bold font-mono tabular-nums text-amber-700">
+            {formatINR(totals.b31)}
+          </div>
+        </div>
+        <div className="bg-white border border-[#CBD5E1] rounded px-3 py-2">
+          <div className="text-[11px] text-slate-500">60+ Days Overdue</div>
+          <div className="text-base font-bold font-mono tabular-nums text-[#B91C1C]">
+            {formatINR(totals.b60)}
+          </div>
+        </div>
+      </div>
+
+      {/* Navigation & Filter Bar */}
+      <div className="bg-white border border-[#CBD5E1] rounded px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex border border-[#CBD5E1] rounded overflow-hidden bg-slate-100" role="tablist">
+            {(
+              [
+                ['takada', notation === 'mahajani' ? 'Takada / Fardi' : 'Outstanding'],
+                ['directory', 'Party Master'],
+                ['interest_sandbox', 'Interest & Sandbox'],
+                ['alerts', 'SMS / Email Alerts'],
+              ] as const
+            ).map(([k, lbl]) => (
+              <button
+                key={k}
+                type="button"
+                role="tab"
+                aria-selected={tab === k}
+                onClick={() => setTab(k)}
+                className={`h-[30px] px-2.5 text-xs font-semibold border-r last:border-r-0 border-[#CBD5E1] whitespace-nowrap ${
+                  tab === k ? 'bg-[#0F172A] text-white' : 'text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+
+          {(tab === 'takada' || tab === 'directory') && (
+            <>
+              <div className="relative w-48">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Name, alias, city..."
+                  className="w-full h-[30px] pl-8 pr-2 text-xs bg-white border border-[#CBD5E1] rounded"
+                />
+              </div>
+              <select
+                aria-label="Filter by City"
+                value={cityFilter}
+                onChange={(e) => setCityFilter(e.target.value)}
+                className="h-[30px] px-2 text-xs bg-white border border-[#CBD5E1] rounded"
+              >
+                <option value="ALL">All Cities</option>
+                {cities.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+              <select
+                aria-label="Filter by Area"
+                value={areaFilter}
+                onChange={(e) => setAreaFilter(e.target.value)}
+                className="h-[30px] px-2 text-xs bg-white border border-[#CBD5E1] rounded"
+              >
+                <option value="ALL">All Areas</option>
+                {areas.map((a) => (
+                  <option key={a} value={a}>{a}</option>
+                ))}
+              </select>
+            </>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setMergeSourceId(parties[1]?.id ?? '');
+              setMergeTargetId(parties[2]?.id ?? '');
+              setShowMergeModal(true);
+            }}
+            className="h-[30px] inline-flex items-center gap-1 px-2.5 text-xs font-medium text-slate-700 bg-white border border-[#CBD5E1] rounded hover:bg-slate-50"
+          >
+            <GitMerge className="w-3.5 h-3.5" />
+            Merge Parties
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setEditingPartyId(null);
+              setName('');
+              setNameHi('');
+              setAlias('');
+              setPhone('');
+              setGstin('');
+              setGstinLookupMsg('');
+              setShowAddParty(true);
+            }}
+            className="h-[30px] inline-flex items-center gap-1 px-3 text-xs font-semibold text-white bg-[#0F172A] rounded hover:bg-slate-800 whitespace-nowrap"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            New Party
+          </button>
+        </div>
+      </div>
+
+      {feedback && (
+        <div className="bg-[#ECFDF5] border border-emerald-200 text-[#047857] px-3 py-1.5 rounded text-xs font-medium">
+          {feedback}
+        </div>
+      )}
+
+      {/* TAB 1 & 2: TAKADA / FARDI & PARTY MASTER */}
+      {(tab === 'takada' || tab === 'directory') && (
+        <div className="bg-white border border-[#CBD5E1] rounded overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs min-w-[980px]">
+              <thead>
+                <tr className="bg-[#0F172A] text-slate-100 h-[34px] text-[11px] font-semibold">
+                  <th className="px-3 border-r border-slate-700">Party / Alias / GSTIN</th>
+                  <th className="px-2 border-r border-slate-700">City · Area · Dealer</th>
+                  <th className="px-2 text-right border-r border-slate-700">Net Pending</th>
+                  <th className="px-2 text-right border-r border-slate-700">0–30d</th>
+                  <th className="px-2 text-right border-r border-slate-700">31–60d</th>
+                  <th className="px-2 text-right border-r border-slate-700">60+d</th>
+                  <th className="px-2 border-r border-slate-700">Last Paid</th>
+                  <th className="px-3 text-right">Actions (In-Place)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {filteredFardi.map((row) => (
+                  <tr key={row.party.id} className="h-[38px] hover:bg-amber-50/30">
+                    <td className="px-3 border-r border-slate-200">
+                      <div className="font-semibold text-slate-900">
+                        {lang === 'hi' ? row.party.nameHi : row.party.name}
+                      </div>
+                      <div className="text-[10.5px] text-slate-500 font-mono">
+                        {row.party.alias ? `${row.party.alias} · ` : ''}
+                        {row.party.gstin || 'Unregistered'}
+                      </div>
+                      {row.overCreditLimit && (
+                        <div className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#B91C1C]">
+                          <AlertTriangle className="w-3 h-3" />
+                          Over limit ({formatINR(row.party.creditLimitAmount)})
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-2 border-r border-slate-200 text-slate-600">
+                      {row.party.city || 'Jaipur'} · {row.party.area || 'Main'} ·{' '}
+                      <span className="text-slate-500">{row.party.dealerType || 'Regular'}</span>
+                    </td>
+                    <td className="px-2 text-right font-mono font-bold tabular-nums border-r border-slate-200">
+                      <span className={row.netPending > 0 ? 'text-[#047857]' : row.netPending < 0 ? 'text-[#B91C1C]' : 'text-slate-500'}>
+                        {formatINR(Math.abs(row.netPending))}{' '}
+                        {row.netPending > 0
+                          ? notation === 'mahajani'
+                            ? 'Lena'
+                            : 'Dr'
+                          : row.netPending < 0
+                            ? notation === 'mahajani'
+                              ? 'Dena'
+                              : 'Cr'
+                            : ''}
+                      </span>
+                    </td>
+                    <td className="px-2 text-right font-mono tabular-nums border-r border-slate-200">
+                      {row.bucket0to30 > 0 ? formatINR(row.bucket0to30, false) : '—'}
+                    </td>
+                    <td className="px-2 text-right font-mono tabular-nums text-amber-700 border-r border-slate-200">
+                      {row.bucket31to60 > 0 ? formatINR(row.bucket31to60, false) : '—'}
+                    </td>
+                    <td className="px-2 text-right font-mono font-semibold tabular-nums text-[#B91C1C] border-r border-slate-200">
+                      {row.bucket60Plus > 0 ? formatINR(row.bucket60Plus, false) : '—'}
+                    </td>
+                    <td className="px-2 font-mono text-[11px] text-slate-600 border-r border-slate-200">
+                      {row.lastPaymentDate ? formatDisplayDate(row.lastPaymentDate) : '—'}
+                    </td>
+                    <td className="px-3 text-right whitespace-nowrap space-x-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedLedgerParty(row.party)}
+                        className="h-[26px] inline-flex items-center gap-1 px-2 border border-[#CBD5E1] rounded bg-white hover:bg-slate-50 font-medium"
+                      >
+                        <BookOpen className="w-3 h-3" />
+                        Khata
+                      </button>
+                      {activeUser.canEdit && (
+                        <button
+                          type="button"
+                          onClick={() => openEditParty(row.party)}
+                          aria-label={`Edit ${row.party.name}`}
+                          className="h-[26px] inline-flex items-center px-1.5 border border-[#CBD5E1] rounded bg-white hover:bg-slate-50 text-slate-600"
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                      )}
+                      {row.netPending > 0 && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleClearPartyAccount(row.party, row.netPending)}
+                            className="h-[26px] inline-flex items-center gap-1 px-2 bg-[#0F172A] text-white rounded font-semibold hover:bg-slate-800"
+                          >
+                            <CheckCircle2 className="w-3 h-3" />
+                            Clear A/c
+                          </button>
+                          {row.party.phone && (
+                            <a
+                              href={`https://wa.me/${(row.party.whatsapp || row.party.phone).replace(/\D/g, '')}?text=${encodeURIComponent(
+                                buildReminderMessage(row.party, row.netPending)
+                              )}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="h-[26px] inline-flex items-center gap-1 px-2 bg-[#047857] text-white rounded font-semibold hover:bg-emerald-800"
+                            >
+                              <MessageCircle className="w-3 h-3" />
+                              WhatsApp
+                            </a>
+                          )}
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: MAHAJANI & SIMPLE INTEREST + NON-DESTRUCTIVE SANDBOX SIMULATOR */}
+      {tab === 'interest_sandbox' && (
+        <div className="bg-white border border-[#CBD5E1] rounded p-3 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
+            <div className="flex items-center gap-2">
+              <Calculator className="w-4 h-4 text-amber-600" />
+              <span className="text-xs font-bold text-slate-900">
+                Mahajani & Simple Interest Calculator + What-If Ledger Sandbox
+              </span>
+              <span className="text-[11px] text-slate-500">
+                (Edits here NEVER alter real accounting ledgers)
+              </span>
+            </div>
+            {sandboxLines && (
+              <button
+                type="button"
+                onClick={() => setSandboxLines(null)}
+                className="h-[28px] px-2.5 text-xs font-medium text-[#B91C1C] border border-red-200 rounded bg-[#FEF2F2]"
+              >
+                Reset Sandbox to Real Ledger
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 md:grid-cols-6 gap-2 items-end text-xs">
+            <div className="md:col-span-2">
+              <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Select Party</label>
+              <select
+                value={simPartyId}
+                onChange={(e) => {
+                  setSimPartyId(e.target.value);
+                  setSandboxLines(null);
+                }}
+                className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded bg-white"
+              >
+                {parties.filter((p) => !p.is_deleted && p.role !== 'expense_ledger').map((p) => (
+                  <option key={p.id} value={p.id}>{p.name}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Interest Method</label>
+              <select
+                value={simMethod}
+                onChange={(e) => {
+                  const m = e.target.value as 'mahajani' | 'simple';
+                  setSimMethod(m);
+                  setSimRate(m === 'mahajani' ? '1.5' : '18');
+                }}
+                className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded bg-white"
+              >
+                <option value="mahajani">Mahajani (% / Month)</option>
+                <option value="simple">Simple (% / Annum)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                Rate ({simMethod === 'mahajani' ? '%/Mo' : '%/Yr'})
+              </label>
+              <input
+                type="number"
+                step="0.1"
+                value={simRate}
+                onChange={(e) => setSimRate(e.target.value)}
+                className="w-full h-[34px] px-2 font-mono text-right border border-[#CBD5E1] rounded"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Grace Days</label>
+              <input
+                type="number"
+                value={simGraceDays}
+                onChange={(e) => setSimGraceDays(e.target.value)}
+                className="w-full h-[34px] px-2 font-mono text-right border border-[#CBD5E1] rounded"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Calculate Up To</label>
+              <input
+                type="date"
+                value={simAsOfDate}
+                onChange={(e) => setSimAsOfDate(e.target.value)}
+                className="w-full h-[34px] px-2 font-mono border border-[#CBD5E1] rounded"
+              />
+            </div>
+          </div>
+
+          {/* Sandbox Result Summary */}
+          <div className="grid grid-cols-3 gap-2 bg-slate-50 border border-[#CBD5E1] rounded p-2.5 text-xs font-mono">
+            <div>
+              <span className="font-sans text-slate-500">Principal Balance: </span>
+              <strong className="text-slate-900">{formatINR(interestResult.principalBalance)}</strong>
+            </div>
+            <div>
+              <span className="font-sans text-slate-500">
+                Computed Interest ({interestResult.annualRatePercent}% p.a.):{' '}
+              </span>
+              <strong className="text-amber-700">{formatINR(interestResult.totalInterest)}</strong>
+            </div>
+            <div className="text-right">
+              <span className="font-sans text-slate-500">Net With Interest: </span>
+              <strong className="text-[#047857] text-sm">{formatINR(interestResult.netWithInterest)}</strong>
+            </div>
+          </div>
+
+          {/* Add Temporary What-If Sandbox Entry */}
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center bg-amber-50/50 border border-amber-200 rounded p-2 text-xs">
+            <input type="date" value={newSimDate} onChange={(e) => setNewSimDate(e.target.value)} className="md:col-span-2 h-[32px] px-2 font-mono bg-white border border-[#CBD5E1] rounded" />
+            <input value={newSimDesc} onChange={(e) => setNewSimDesc(e.target.value)} placeholder="Hypothetical voucher..." className="md:col-span-4 h-[32px] px-2 bg-white border border-[#CBD5E1] rounded" />
+            <input type="number" value={newSimNaam} onChange={(e) => setNewSimNaam(e.target.value)} placeholder="Naam ₹" className="md:col-span-2 h-[32px] px-2 font-mono text-right bg-white border border-[#CBD5E1] rounded" />
+            <input type="number" value={newSimJama} onChange={(e) => setNewSimJama(e.target.value)} placeholder="Jama ₹" className="md:col-span-2 h-[32px] px-2 font-mono text-right bg-white border border-[#CBD5E1] rounded" />
+            <button
+              type="button"
+              onClick={() => {
+                setSandboxLines([
+                  ...workingSandboxLines,
+                  {
+                    id: `sim_${Date.now()}`,
+                    date: newSimDate,
+                    description: `[WHAT-IF] ${newSimDesc}`,
+                    naamAmount: Number(newSimNaam) || 0,
+                    jamaAmount: Number(newSimJama) || 0,
+                  },
+                ]);
+              }}
+              className="md:col-span-2 h-[32px] bg-[#0F172A] text-white font-semibold rounded hover:bg-slate-800"
+            >
+              + Add What-If
+            </button>
+          </div>
+
+          <table className="w-full text-left border-collapse text-xs border border-[#CBD5E1]">
+            <thead>
+              <tr className="bg-slate-100 border-b border-[#CBD5E1] h-[30px] text-slate-700 font-semibold">
+                <th className="px-2">Date</th>
+                <th className="px-2">Particulars</th>
+                <th className="px-2 text-right">Running Bal</th>
+                <th className="px-2 text-right">Days</th>
+                <th className="px-2 text-right">Interest (₹)</th>
+                <th className="px-2 text-center w-[48px]">Sim</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 font-mono">
+              {interestResult.lineBreakdown.map((ln, idx) => (
+                <tr key={`${ln.date}-${idx}`} className="h-[34px]">
+                  <td className="px-2">{formatDisplayDate(ln.date)}</td>
+                  <td className="px-2 font-sans text-slate-800">{ln.description}</td>
+                  <td className="px-2 text-right tabular-nums">{formatINR(ln.runningBalance)}</td>
+                  <td className="px-2 text-right tabular-nums text-slate-600">{ln.chargeableDays}d</td>
+                  <td className="px-2 text-right font-semibold tabular-nums text-amber-700">
+                    {formatINR(ln.interestAmount)}
+                  </td>
+                  <td className="px-2 text-center">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = workingSandboxLines.filter((_, i) => i !== idx);
+                        setSandboxLines(next);
+                      }}
+                      aria-label={`Remove sandbox line ${idx + 1}`}
+                      className="text-slate-400 hover:text-[#B91C1C]"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* TAB 4: AUTOMATED SMS / EMAIL / WHATSAPP ALERTS & FESTIVAL GREETINGS */}
+      {tab === 'alerts' && (
+        <div className="bg-white border border-[#CBD5E1] rounded p-3 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
+            <span className="font-bold text-slate-900">
+              Automated SMS, Email & WhatsApp Alert Composer (Bills · Receipts · Takada · Offers · Festivals)
+            </span>
+            <div className="inline-flex border border-[#CBD5E1] rounded overflow-hidden">
+              {(
+                [
+                  ['takada', 'Takada Reminder'],
+                  ['receipt', 'Payment Receipt'],
+                  ['offer', 'Trade Offer'],
+                  ['festival', 'Festival Greeting'],
+                ] as const
+              ).map(([k, lbl]) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setAlertTemplateType(k)}
+                  className={`h-[28px] px-2.5 font-semibold ${
+                    alertTemplateType === k ? 'bg-[#0F172A] text-white' : 'bg-white text-slate-700'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {(alertTemplateType === 'offer' || alertTemplateType === 'festival') && (
+            <textarea
+              rows={2}
+              value={customAlertText}
+              onChange={(e) => setCustomAlertText(e.target.value)}
+              className="w-full p-2 border border-[#CBD5E1] rounded text-xs"
+            />
+          )}
+
+          <div className="divide-y divide-slate-200 border border-[#CBD5E1] rounded">
+            {fardiRows.filter((r) => r.party.phone || r.party.email).map((r) => {
+              const msg = buildReminderMessage(r.party, Math.max(0, r.netPending));
+              return (
+                <div key={r.party.id} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="font-semibold text-slate-900">
+                      {r.party.name} · <span className="font-mono text-slate-500">{r.party.phone}</span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 truncate">{msg}</div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <a
+                      href={`sms:${r.party.phone}?body=${encodeURIComponent(msg)}`}
+                      className="h-[26px] inline-flex items-center px-2 border border-[#CBD5E1] rounded bg-white hover:bg-slate-50 font-medium"
+                    >
+                      SMS
+                    </a>
+                    {r.party.email && (
+                      <a
+                        href={`mailto:${r.party.email}?subject=${encodeURIComponent(settings.firmName)}&body=${encodeURIComponent(msg)}`}
+                        className="h-[26px] inline-flex items-center gap-1 px-2 border border-[#CBD5E1] rounded bg-white hover:bg-slate-50 font-medium"
+                      >
+                        <Mail className="w-3 h-3" />
+                        Email
+                      </a>
+                    )}
+                    <a
+                      href={`https://wa.me/${(r.party.whatsapp || r.party.phone).replace(/\D/g, '')}?text=${encodeURIComponent(msg)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="h-[26px] inline-flex items-center gap-1 px-2 bg-[#047857] text-white rounded font-semibold"
+                    >
+                      <MessageCircle className="w-3 h-3" />
+                      WhatsApp
+                    </a>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Party Ledger Statement Drawer Modal */}
+      {selectedLedgerParty && ledgerData && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+          <div className="bg-white border border-[#CBD5E1] rounded max-w-3xl w-full max-h-[85vh] flex flex-col overflow-hidden">
+            <div className="bg-[#0F172A] text-white px-4 py-2.5 flex items-center justify-between text-xs">
+              <div>
+                <strong>{selectedLedgerParty.name}</strong> · Closing:{' '}
+                <span className="font-mono font-bold text-amber-400">
+                  {formatINR(Math.abs(ledgerData.closingBalance))}{' '}
+                  {ledgerData.closingBalance > 0 ? 'Lena' : ledgerData.closingBalance < 0 ? 'Dena' : 'Settled'}
+                </span>
+              </div>
+              <button type="button" onClick={() => setSelectedLedgerParty(null)} aria-label="Close ledger">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-[#CBD5E1] h-[32px] font-semibold text-slate-600">
+                    <th className="px-3">Date</th>
+                    <th className="px-2">Voucher</th>
+                    <th className="px-2">Particulars</th>
+                    <th className="px-2 text-right">{notation === 'mahajani' ? 'Naam' : 'Debit'}</th>
+                    <th className="px-2 text-right">{notation === 'mahajani' ? 'Jama' : 'Credit'}</th>
+                    <th className="px-3 text-right">Balance</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 font-mono">
+                  {ledgerData.rows.map((r, i) => (
+                    <tr key={`${r.voucherNo}-${i}`} className="h-[34px]">
+                      <td className="px-3">{formatDisplayDate(r.date)}</td>
+                      <td className="px-2">{r.voucherNo}</td>
+                      <td className="px-2 font-sans text-slate-800">{r.description}</td>
+                      <td className="px-2 text-right text-[#B91C1C] tabular-nums">
+                        {r.naamAmount > 0 ? formatINR(r.naamAmount, false) : '—'}
+                      </td>
+                      <td className="px-2 text-right text-[#047857] tabular-nums">
+                        {r.jamaAmount > 0 ? formatINR(r.jamaAmount, false) : '—'}
+                      </td>
+                      <td className="px-3 text-right font-bold tabular-nums">
+                        {formatINR(Math.abs(r.runningBalance), false)}{' '}
+                        {r.runningBalance > 0 ? (notation === 'mahajani' ? 'L' : 'Dr') : r.runningBalance < 0 ? (notation === 'mahajani' ? 'D' : 'Cr') : ''}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Add / Edit Party Modal with GSTIN Auto-Fetch & Checksum Validation */}
+      {showAddParty && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4 overflow-y-auto" role="dialog" aria-modal="true">
+          <div className="bg-white border border-[#CBD5E1] rounded max-w-xl w-full overflow-hidden">
+            <div className="bg-[#0F172A] text-white px-4 py-2.5 flex items-center justify-between text-xs font-semibold">
+              <span>{editingPartyId ? 'Edit Party Master' : 'New Party Master (GSTIN Auto-Fetch)'}</span>
+              <button type="button" onClick={() => setShowAddParty(false)} aria-label="Close party modal">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveParty} className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+              <div className="sm:col-span-2 flex items-end gap-2">
+                <div className="flex-1">
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                    GSTIN (15-Char Checksum & Auto-Populate)
+                  </label>
+                  <input
+                    value={gstin}
+                    onChange={(e) => setGstin(e.target.value.toUpperCase())}
+                    placeholder="e.g. 27AAECS8821K1Z9"
+                    className="w-full h-[34px] px-2 font-mono uppercase border border-[#CBD5E1] rounded"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleGstinAutoFetch}
+                  className="h-[34px] inline-flex items-center gap-1 px-3 bg-amber-600 hover:bg-amber-700 text-white font-semibold rounded whitespace-nowrap"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Auto-Fetch GSTIN
+                </button>
+              </div>
+              {gstinLookupMsg && (
+                <div className="sm:col-span-2 text-[11px] font-medium text-[#047857] bg-[#ECFDF5] border border-emerald-200 rounded px-2.5 py-1">
+                  {gstinLookupMsg}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-[11px] text-slate-600 mb-0.5">Party Name (English)*</label>
+                <input required value={name} onChange={(e) => setName(e.target.value)} className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded" />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600 mb-0.5">Party Name (हिन्दी)</label>
+                <input value={nameHi} onChange={(e) => setNameHi(e.target.value)} className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded" />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600 mb-0.5">Alias / Bazaar Nickname</label>
+                <input value={alias} onChange={(e) => setAlias(e.target.value)} className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded" />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600 mb-0.5">Role / Dealer Type</label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <select value={role} onChange={(e) => setRole(e.target.value as PartyRole)} className="h-[34px] px-1.5 border border-[#CBD5E1] rounded bg-white">
+                    <option value="customer">Customer</option>
+                    <option value="supplier">Supplier</option>
+                    <option value="both">Both</option>
+                  </select>
+                  <select value={dealerType} onChange={(e) => setDealerType(e.target.value as DealerType)} className="h-[34px] px-1.5 border border-[#CBD5E1] rounded bg-white">
+                    <option value="Regular">Regular</option>
+                    <option value="Composition">Composition</option>
+                    <option value="Unregistered">Unregistered</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600 mb-0.5">City / Area (for Takada)</label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <input value={city} onChange={(e) => setCity(e.target.value)} placeholder="City" className="h-[34px] px-2 border border-[#CBD5E1] rounded" />
+                  <input value={area} onChange={(e) => setArea(e.target.value)} placeholder="Area" className="h-[34px] px-2 border border-[#CBD5E1] rounded" />
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600 mb-0.5">State / Account Head</label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <select value={stateCode} onChange={(e) => setStateCode(e.target.value)} className="h-[34px] px-1.5 border border-[#CBD5E1] rounded bg-white">
+                    {INDIAN_STATES.map((st) => (
+                      <option key={st.code} value={st.code}>{st.code} {st.name}</option>
+                    ))}
+                  </select>
+                  <input value={accountHead} onChange={(e) => setAccountHead(e.target.value)} className="h-[34px] px-2 border border-[#CBD5E1] rounded" />
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600 mb-0.5">Phone / Email</label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="98290..." className="h-[34px] px-2 font-mono border border-[#CBD5E1] rounded" />
+                  <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="email@..." className="h-[34px] px-2 border border-[#CBD5E1] rounded" />
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600 mb-0.5">Opening (+Lena/-Dena) & Credit Limit</label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <input type="number" value={openingBalance} onChange={(e) => setOpeningBalance(e.target.value)} className="h-[34px] px-2 font-mono border border-[#CBD5E1] rounded" />
+                  <input type="number" value={creditLimitAmount} onChange={(e) => setCreditLimitAmount(e.target.value)} className="h-[34px] px-2 font-mono border border-[#CBD5E1] rounded" />
+                </div>
+              </div>
+              <div className="sm:col-span-2 flex justify-end gap-2 pt-2 border-t border-slate-200">
+                <button type="button" onClick={() => setShowAddParty(false)} className="h-[34px] px-3 border border-[#CBD5E1] rounded">Cancel</button>
+                <button type="submit" className="h-[34px] px-4 bg-[#0F172A] text-white font-semibold rounded">Save Party</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Merge Duplicate Parties Modal */}
+      {showMergeModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+          <div className="bg-white border border-[#CBD5E1] rounded max-w-md w-full overflow-hidden">
+            <div className="bg-[#0F172A] text-white px-4 py-2.5 flex items-center justify-between text-xs font-semibold">
+              <span>Merge Duplicate Party Ledgers</span>
+              <button type="button" onClick={() => setShowMergeModal(false)} aria-label="Close merge modal">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3 text-xs">
+              <p className="text-slate-600">
+                Re-links all invoices, Rokad entries, and opening balance from Duplicate Party into Primary Party.
+              </p>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Duplicate Party (Will Be Removed)</label>
+                <select value={mergeSourceId} onChange={(e) => setMergeSourceId(e.target.value)} className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded bg-white">
+                  {parties.filter((p) => !p.is_deleted).map((p) => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Primary Party (Keep & Consolidate)</label>
+                <select value={mergeTargetId} onChange={(e) => setMergeTargetId(e.target.value)} className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded bg-white">
+                  {parties.filter((p) => !p.is_deleted).map((p) => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setShowMergeModal(false)} className="h-[32px] px-3 border border-[#CBD5E1] rounded">Cancel</button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (mergeSourceId && mergeTargetId && mergeSourceId !== mergeTargetId) {
+                      await mergeDuplicateParties(mergeSourceId, mergeTargetId);
+                      setShowMergeModal(false);
+                      setFeedback('Duplicate party merged and all vouchers consolidated.');
+                    }
+                  }}
+                  className="h-[32px] px-3 bg-[#B91C1C] text-white font-semibold rounded"
+                >
+                  Confirm Merge
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

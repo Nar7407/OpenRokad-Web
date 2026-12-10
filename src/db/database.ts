@@ -1,0 +1,666 @@
+import Dexie, { type Table } from 'dexie';
+import type {
+  BomRecipe,
+  CompanySettings,
+  Employee,
+  Godown,
+  HolaytiEntry,
+  InventoryItem,
+  Invoice,
+  Party,
+  ProductionRun,
+  RokadEntry,
+  SalarySlip,
+  StockTransfer,
+  SyncEntityType,
+  SyncEnvelope,
+  TaskReminder,
+  TdsEntry,
+} from '../types/models';
+import { round3 } from '../engine/talpati';
+
+const DEVICE_ID_KEY = 'khatapanna_device_id';
+
+export function getOrCreateDeviceId(): string {
+  try {
+    const existing = localStorage.getItem(DEVICE_ID_KEY);
+    if (existing) return existing;
+    const generated = `PC-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+    localStorage.setItem(DEVICE_ID_KEY, generated);
+    return generated;
+  } catch {
+    return 'PC-PORTABLE-01';
+  }
+}
+
+export function generateId(prefix: string): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}_${crypto.randomUUID().slice(0, 12)}`;
+  }
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export class KhataPannaDB extends Dexie {
+  sync_events!: Table<SyncEnvelope, string>;
+  parties!: Table<Party, string>;
+  items!: Table<InventoryItem, string>;
+  godowns!: Table<Godown, string>;
+  invoices!: Table<Invoice, string>;
+  rokad_entries!: Table<RokadEntry, string>;
+  holayti_entries!: Table<HolaytiEntry, string>;
+  stock_transfers!: Table<StockTransfer, string>;
+  bom_recipes!: Table<BomRecipe, string>;
+  production_runs!: Table<ProductionRun, string>;
+  employees!: Table<Employee, string>;
+  salary_slips!: Table<SalarySlip, string>;
+  tds_entries!: Table<TdsEntry, string>;
+  reminders!: Table<TaskReminder, string>;
+  settings!: Table<CompanySettings, string>;
+
+  constructor() {
+    super('KhataPannaOfflineDB');
+    this.version(1).stores({
+      sync_events: 'id, entity_type, updated_at, device_id, is_deleted, sync_status',
+      parties: 'id, name, alias, role, gstin, updated_at',
+      items: 'id, name, barcode, hsnCode, category, updated_at',
+      godowns: 'id, name, updated_at',
+      invoices: 'id, invoiceNo, type, date, partyId, updated_at',
+      rokad_entries: 'id, date, side, partyId, linkedInvoiceId, updated_at',
+      stock_transfers: 'id, date, itemId, fromGodownId, toGodownId, updated_at',
+      settings: 'id, updated_at',
+    });
+    this.version(2).stores({
+      sync_events: 'id, entity_type, updated_at, device_id, is_deleted, sync_status',
+      parties: 'id, name, alias, role, gstin, city, area, updated_at',
+      items: 'id, name, barcode, hsnCode, category, itemGroup, updated_at',
+      godowns: 'id, name, updated_at',
+      invoices: 'id, invoiceNo, type, date, partyId, updated_at',
+      rokad_entries: 'id, date, side, partyId, linkedInvoiceId, updated_at',
+      holayti_entries: 'id, date, side, head, updated_at',
+      stock_transfers: 'id, date, itemId, fromGodownId, toGodownId, updated_at',
+      bom_recipes: 'id, name, finishedItemId, updated_at',
+      production_runs: 'id, date, bomId, updated_at',
+      employees: 'id, name, wageBasis, updated_at',
+      salary_slips: 'id, month, date, employeeId, updated_at',
+      tds_entries: 'id, date, partyId, section, updated_at',
+      reminders: 'id, dueDate, completed, updated_at',
+      settings: 'id, updated_at',
+    });
+  }
+}
+
+export const db = new KhataPannaDB();
+
+/** Check Data Freezing Lock before allowing mutation on a voucher date */
+export async function assertNotFrozen(voucherDate: string): Promise<void> {
+  const s = await db.settings.get('default');
+  if (s?.freezeDate && voucherDate && voucherDate <= s.freezeDate) {
+    throw new Error(
+      `Data Frozen up to ${s.freezeDate}. Entries on or before this date are locked by Admin.`
+    );
+  }
+}
+
+export async function recordSyncEnvelope<T extends { id: string }>(
+  entityType: SyncEntityType,
+  payload: T,
+  isDeleted = false,
+  syncStatus: 'pending' | 'synced' = 'pending'
+): Promise<SyncEnvelope<T>> {
+  const envelope: SyncEnvelope<T> = {
+    id: `${entityType}:${payload.id}`,
+    entity_type: entityType,
+    updated_at: Date.now(),
+    device_id: getOrCreateDeviceId(),
+    is_deleted: isDeleted,
+    payload,
+    sync_status: syncStatus,
+  };
+  await db.sync_events.put(envelope as unknown as SyncEnvelope);
+  return envelope;
+}
+
+export async function saveParty(party: Party): Promise<void> {
+  const stamped = { ...party, updated_at: Date.now() };
+  await db.transaction('rw', db.parties, db.sync_events, async () => {
+    await db.parties.put(stamped);
+    await recordSyncEnvelope('party', stamped, Boolean(stamped.is_deleted));
+  });
+}
+
+export async function saveItem(item: InventoryItem): Promise<void> {
+  const stamped = { ...item, updated_at: Date.now() };
+  await db.transaction('rw', db.items, db.sync_events, async () => {
+    await db.items.put(stamped);
+    await recordSyncEnvelope('item', stamped, Boolean(stamped.is_deleted));
+  });
+}
+
+export async function bulkSaveItems(items: InventoryItem[]): Promise<void> {
+  const now = Date.now();
+  await db.transaction('rw', db.items, db.sync_events, async () => {
+    for (const item of items) {
+      const stamped = { ...item, updated_at: now };
+      await db.items.put(stamped);
+      await recordSyncEnvelope('item', stamped, Boolean(stamped.is_deleted));
+    }
+  });
+}
+
+export async function saveGodown(godown: Godown): Promise<void> {
+  const stamped = { ...godown, updated_at: Date.now() };
+  await db.transaction('rw', db.godowns, db.sync_events, async () => {
+    await db.godowns.put(stamped);
+    await recordSyncEnvelope('godown', stamped, Boolean(stamped.is_deleted));
+  });
+}
+
+export async function saveSettings(settings: CompanySettings): Promise<void> {
+  const stamped = { ...settings, updated_at: Date.now() };
+  await db.transaction('rw', db.settings, db.sync_events, async () => {
+    await db.settings.put(stamped);
+    await recordSyncEnvelope('settings', stamped, false);
+  });
+}
+
+export async function saveRokadEntry(entry: RokadEntry): Promise<void> {
+  await assertNotFrozen(entry.date);
+  const stamped = { ...entry, updated_at: Date.now() };
+  await db.transaction('rw', db.rokad_entries, db.sync_events, async () => {
+    await db.rokad_entries.put(stamped);
+    await recordSyncEnvelope('rokad', stamped, Boolean(stamped.is_deleted));
+  });
+}
+
+export async function deleteRokadEntry(entry: RokadEntry): Promise<void> {
+  await assertNotFrozen(entry.date);
+  const stamped = { ...entry, is_deleted: true, updated_at: Date.now() };
+  await db.transaction('rw', db.rokad_entries, db.sync_events, async () => {
+    await db.rokad_entries.put(stamped);
+    await recordSyncEnvelope('rokad', stamped, true);
+  });
+}
+
+export async function deleteInvoice(inv: Invoice): Promise<void> {
+  await assertNotFrozen(inv.date);
+  const stamped = { ...inv, is_deleted: true, updated_at: Date.now() };
+  await db.transaction('rw', db.invoices, db.sync_events, async () => {
+    await db.invoices.put(stamped);
+    await recordSyncEnvelope('invoice', stamped, true);
+  });
+}
+
+export async function saveHolaytiEntry(entry: HolaytiEntry): Promise<void> {
+  await assertNotFrozen(entry.date);
+  const stamped = { ...entry, updated_at: Date.now() };
+  await db.transaction('rw', db.holayti_entries, db.sync_events, async () => {
+    await db.holayti_entries.put(stamped);
+    await recordSyncEnvelope('holayti', stamped, Boolean(stamped.is_deleted));
+  });
+}
+
+export async function saveBomRecipe(recipe: BomRecipe): Promise<void> {
+  const stamped = { ...recipe, updated_at: Date.now() };
+  await db.transaction('rw', db.bom_recipes, db.sync_events, async () => {
+    await db.bom_recipes.put(stamped);
+    await recordSyncEnvelope('bom', stamped, Boolean(stamped.is_deleted));
+  });
+}
+
+/** Execute BOM Auto-Production: deduct raw materials, add finished goods & by-product */
+export async function executeBomProduction(
+  recipe: BomRecipe,
+  batchMultiplier: number,
+  godownId: string,
+  date: string,
+  notes: string
+): Promise<ProductionRun> {
+  await assertNotFrozen(date);
+  const run: ProductionRun = {
+    id: generateId('prd'),
+    date,
+    bomId: recipe.id,
+    bomName: recipe.name,
+    batchMultiplier,
+    godownId,
+    finishedQtyProduced: round3(recipe.finishedQtyPerBatch * batchMultiplier),
+    byProductQtyProduced: round3((recipe.byProductQtyPerBatch ?? 0) * batchMultiplier),
+    notes,
+    updated_at: Date.now(),
+  };
+
+  await db.transaction('rw', [db.items, db.production_runs, db.sync_events], async () => {
+    for (const comp of recipe.rawMaterials) {
+      const rm = await db.items.get(comp.itemId);
+      if (!rm) continue;
+      const prev = rm.godownStock[godownId] ?? 0;
+      const updated = {
+        ...rm,
+        godownStock: { ...rm.godownStock, [godownId]: round3(prev - comp.qtyPerBatch * batchMultiplier) },
+        updated_at: Date.now(),
+      };
+      await db.items.put(updated);
+      await recordSyncEnvelope('item', updated, false);
+    }
+
+    const fin = await db.items.get(recipe.finishedItemId);
+    if (fin) {
+      const prev = fin.godownStock[godownId] ?? 0;
+      const updated = {
+        ...fin,
+        godownStock: { ...fin.godownStock, [godownId]: round3(prev + run.finishedQtyProduced) },
+        updated_at: Date.now(),
+      };
+      await db.items.put(updated);
+      await recordSyncEnvelope('item', updated, false);
+    }
+
+    if (recipe.byProductItemId && run.byProductQtyProduced > 0) {
+      const bp = await db.items.get(recipe.byProductItemId);
+      if (bp) {
+        const prev = bp.godownStock[godownId] ?? 0;
+        const updated = {
+          ...bp,
+          godownStock: { ...bp.godownStock, [godownId]: round3(prev + run.byProductQtyProduced) },
+          updated_at: Date.now(),
+        };
+        await db.items.put(updated);
+        await recordSyncEnvelope('item', updated, false);
+      }
+    }
+
+    await db.production_runs.put(run);
+    await recordSyncEnvelope('production_run', run, false);
+  });
+
+  return run;
+}
+
+export async function saveEmployee(emp: Employee): Promise<void> {
+  const stamped = { ...emp, updated_at: Date.now() };
+  await db.transaction('rw', db.employees, db.sync_events, async () => {
+    await db.employees.put(stamped);
+    await recordSyncEnvelope('employee', stamped, Boolean(stamped.is_deleted));
+  });
+}
+
+export async function saveSalarySlip(slip: SalarySlip, autoPostToRokad: boolean): Promise<void> {
+  await assertNotFrozen(slip.date);
+  const stamped = { ...slip, postedToRokad: autoPostToRokad, updated_at: Date.now() };
+  await db.transaction('rw', [db.salary_slips, db.rokad_entries, db.sync_events], async () => {
+    await db.salary_slips.put(stamped);
+    await recordSyncEnvelope('salary_slip', stamped, Boolean(stamped.is_deleted));
+    if (autoPostToRokad && stamped.netPay > 0) {
+      const rkd: RokadEntry = {
+        id: generateId('rkd'),
+        voucherNo: `SAL-${stamped.month.slice(-2)}`,
+        date: stamped.date,
+        side: 'naam',
+        partyId: 'sys_expense',
+        partyName: `Salary: ${stamped.employeeName}`,
+        partyNameHi: `वेतन: ${stamped.employeeName}`,
+        cashAmount: stamped.netPay,
+        discountAmount: 0,
+        interestOrExpenseAmount: stamped.netPay,
+        interestExpenseLabel: 'Staff Salary & Wages',
+        paymentChannel: 'cash',
+        narration: `Salary ${stamped.month} (${stamped.unitsWorked} units, OT ${stamped.overtimeHours}h)`,
+        updated_at: Date.now(),
+      };
+      await db.rokad_entries.put(rkd);
+      await recordSyncEnvelope('rokad', rkd, false);
+    }
+  });
+}
+
+export async function saveTdsEntry(tds: TdsEntry): Promise<void> {
+  await assertNotFrozen(tds.date);
+  const stamped = { ...tds, updated_at: Date.now() };
+  await db.transaction('rw', db.tds_entries, db.sync_events, async () => {
+    await db.tds_entries.put(stamped);
+    await recordSyncEnvelope('tds_entry', stamped, Boolean(stamped.is_deleted));
+  });
+}
+
+export async function recalculateAndRepostTds(
+  section: TdsEntry['section'],
+  newRate: number
+): Promise<number> {
+  let updatedCount = 0;
+  await db.transaction('rw', db.tds_entries, db.sync_events, async () => {
+    const entries = await db.tds_entries
+      .where('section')
+      .equals(section)
+      .filter((t) => !t.is_deleted)
+      .toArray();
+    for (const old of entries) {
+      // Soft-delete old TDS entry and post recalculated entry
+      const deletedOld = { ...old, is_deleted: true, updated_at: Date.now() };
+      await db.tds_entries.put(deletedOld);
+      await recordSyncEnvelope('tds_entry', deletedOld, true);
+
+      const newAmt = Math.round(old.grossAmount * newRate) / 100;
+      const reposted: TdsEntry = {
+        ...old,
+        id: generateId('tds'),
+        tdsRate: newRate,
+        tdsAmount: newAmt,
+        netPayable: Math.round((old.grossAmount - newAmt) * 100) / 100,
+        notes: `${old.notes ? old.notes + ' · ' : ''}Recalculated @ ${newRate}%`,
+        is_deleted: false,
+        updated_at: Date.now() + 1,
+      };
+      await db.tds_entries.put(reposted);
+      await recordSyncEnvelope('tds_entry', reposted, false);
+      updatedCount++;
+    }
+  });
+  return updatedCount;
+}
+
+export async function saveReminder(rem: TaskReminder): Promise<void> {
+  const stamped = { ...rem, updated_at: Date.now() };
+  await db.transaction('rw', db.reminders, db.sync_events, async () => {
+    await db.reminders.put(stamped);
+    await recordSyncEnvelope('reminder', stamped, Boolean(stamped.is_deleted));
+  });
+}
+
+export async function transferRokadDayEntries(
+  fromDate: string,
+  toDate: string
+): Promise<number> {
+  if (!fromDate || !toDate || fromDate === toDate) return 0;
+  await assertNotFrozen(fromDate);
+  await assertNotFrozen(toDate);
+  let moved = 0;
+  await db.transaction('rw', db.rokad_entries, db.sync_events, async () => {
+    const rows = await db.rokad_entries
+      .where('date')
+      .equals(fromDate)
+      .filter((r) => !r.is_deleted)
+      .toArray();
+    for (const row of rows) {
+      const updated = { ...row, date: toDate, updated_at: Date.now() };
+      await db.rokad_entries.put(updated);
+      await recordSyncEnvelope('rokad', updated, false);
+      moved++;
+    }
+  });
+  return moved;
+}
+
+export async function saveInvoiceWithStockAndRokad(invoice: Invoice): Promise<void> {
+  await assertNotFrozen(invoice.date);
+  const stamped: Invoice = { ...invoice, updated_at: Date.now() };
+
+  await db.transaction(
+    'rw',
+    [db.invoices, db.items, db.rokad_entries, db.sync_events],
+    async () => {
+      const existing = await db.invoices.get(stamped.id);
+      await db.invoices.put(stamped);
+      await recordSyncEnvelope('invoice', stamped, Boolean(stamped.is_deleted));
+
+      const affectsStock =
+        !existing &&
+        (stamped.type === 'sale' ||
+          stamped.type === 'purchase' ||
+          stamped.type === 'challan' ||
+          stamped.type === 'stock_only') &&
+        !stamped.convertedFromChallanId;
+
+      if (affectsStock) {
+        for (const line of stamped.lines) {
+          const item = await db.items.get(line.itemId);
+          if (!item) continue;
+          const current = item.godownStock[line.godownId] ?? 0;
+          const stockChange =
+            stamped.type === 'purchase' || stamped.type === 'stock_only'
+              ? line.baseUnitDelta
+              : -line.baseUnitDelta;
+          const nextStock = round3(current + stockChange);
+          const updatedItem: InventoryItem = {
+            ...item,
+            godownStock: { ...item.godownStock, [line.godownId]: nextStock },
+            updated_at: Date.now(),
+          };
+          await db.items.put(updatedItem);
+          await recordSyncEnvelope('item', updatedItem, false);
+        }
+      }
+
+      if (stamped.convertedFromChallanId) {
+        const challan = await db.invoices.get(stamped.convertedFromChallanId);
+        if (challan) {
+          const updatedChallan: Invoice = {
+            ...challan,
+            convertedToInvoiceId: stamped.id,
+            updated_at: Date.now(),
+          };
+          await db.invoices.put(updatedChallan);
+          await recordSyncEnvelope('invoice', updatedChallan, false);
+        }
+      }
+
+      if (
+        !existing &&
+        (stamped.type === 'sale' || stamped.type === 'purchase') &&
+        stamped.paymentMode !== 'credit' &&
+        stamped.amountReceived > 0
+      ) {
+        const rokadRow: RokadEntry = {
+          id: generateId('rkd'),
+          voucherNo: stamped.invoiceNo,
+          date: stamped.date,
+          side: stamped.type === 'sale' ? 'jama' : 'naam',
+          partyId: stamped.partyId,
+          partyName: stamped.partyName,
+          partyNameHi: stamped.partyNameHi,
+          cashAmount: stamped.amountReceived,
+          discountAmount: 0,
+          interestOrExpenseAmount: 0,
+          interestExpenseLabel: '',
+          paymentChannel: stamped.paymentMode,
+          narration: `Against ${stamped.type === 'sale' ? 'Bill' : 'Purchase'} #${stamped.invoiceNo}`,
+          linkedInvoiceId: stamped.id,
+          updated_at: Date.now(),
+        };
+        await db.rokad_entries.put(rokadRow);
+        await recordSyncEnvelope('rokad', rokadRow, false);
+      }
+    }
+  );
+}
+
+export async function executeStockTransfer(transfer: StockTransfer): Promise<void> {
+  await assertNotFrozen(transfer.date);
+  const stamped = { ...transfer, updated_at: Date.now() };
+  await db.transaction('rw', [db.items, db.stock_transfers, db.sync_events], async () => {
+    const item = await db.items.get(stamped.itemId);
+    if (!item) throw new Error('Item not found');
+    const fromQty = item.godownStock[stamped.fromGodownId] ?? 0;
+    const toQty = item.godownStock[stamped.toGodownId] ?? 0;
+    const updatedItem: InventoryItem = {
+      ...item,
+      godownStock: {
+        ...item.godownStock,
+        [stamped.fromGodownId]: round3(fromQty - stamped.qty),
+        [stamped.toGodownId]: round3(toQty + stamped.qty),
+      },
+      updated_at: Date.now(),
+    };
+    await db.items.put(updatedItem);
+    await recordSyncEnvelope('item', updatedItem, false);
+    await db.stock_transfers.put(stamped);
+    await recordSyncEnvelope('stock_transfer', stamped, false);
+  });
+}
+
+/** Merge Duplicate Items: consolidates stock from sourceItemId into targetItemId and soft-deletes source */
+export async function mergeDuplicateItems(
+  sourceItemId: string,
+  targetItemId: string
+): Promise<void> {
+  if (sourceItemId === targetItemId) return;
+  await db.transaction('rw', [db.items, db.sync_events], async () => {
+    const src = await db.items.get(sourceItemId);
+    const tgt = await db.items.get(targetItemId);
+    if (!src || !tgt) return;
+
+    const mergedStock = { ...tgt.godownStock };
+    for (const [gdw, qty] of Object.entries(src.godownStock)) {
+      mergedStock[gdw] = round3((mergedStock[gdw] ?? 0) + qty);
+    }
+    const updatedTarget: InventoryItem = {
+      ...tgt,
+      godownStock: mergedStock,
+      updated_at: Date.now(),
+    };
+    const deletedSource: InventoryItem = {
+      ...src,
+      is_deleted: true,
+      updated_at: Date.now(),
+    };
+    await db.items.put(updatedTarget);
+    await recordSyncEnvelope('item', updatedTarget, false);
+    await db.items.put(deletedSource);
+    await recordSyncEnvelope('item', deletedSource, true);
+  });
+}
+
+/** Merge Duplicate Parties: re-links invoices & Rokad entries from sourcePartyId to targetPartyId */
+export async function mergeDuplicateParties(
+  sourcePartyId: string,
+  targetPartyId: string
+): Promise<void> {
+  if (sourcePartyId === targetPartyId) return;
+  await db.transaction('rw', [db.parties, db.invoices, db.rokad_entries, db.sync_events], async () => {
+    const src = await db.parties.get(sourcePartyId);
+    const tgt = await db.parties.get(targetPartyId);
+    if (!src || !tgt) return;
+
+    const updatedTgt: Party = {
+      ...tgt,
+      openingBalance: tgt.openingBalance + src.openingBalance,
+      updated_at: Date.now(),
+    };
+    await db.parties.put(updatedTgt);
+    await recordSyncEnvelope('party', updatedTgt, false);
+
+    const srcInvoices = await db.invoices.where('partyId').equals(sourcePartyId).toArray();
+    for (const inv of srcInvoices) {
+      const next = { ...inv, partyId: tgt.id, partyName: tgt.name, partyNameHi: tgt.nameHi, updated_at: Date.now() };
+      await db.invoices.put(next);
+      await recordSyncEnvelope('invoice', next, Boolean(next.is_deleted));
+    }
+
+    const srcRokad = await db.rokad_entries.where('partyId').equals(sourcePartyId).toArray();
+    for (const r of srcRokad) {
+      const next = { ...r, partyId: tgt.id, partyName: tgt.name, partyNameHi: tgt.nameHi, updated_at: Date.now() };
+      await db.rokad_entries.put(next);
+      await recordSyncEnvelope('rokad', next, Boolean(next.is_deleted));
+    }
+
+    const deletedSrc = { ...src, is_deleted: true, updated_at: Date.now() };
+    await db.parties.put(deletedSrc);
+    await recordSyncEnvelope('party', deletedSrc, true);
+  });
+}
+
+/** Pen-Drive Auto-Wipe: removes transferred voucher/pending sync envelopes after verified merge */
+export async function wipeTransferredPendingEvents(eventIds: string[]): Promise<number> {
+  let count = 0;
+  await db.transaction('rw', db.sync_events, async () => {
+    for (const id of eventIds) {
+      await db.sync_events.delete(id);
+      count++;
+    }
+  });
+  return count;
+}
+
+export async function applyIncomingEnvelopes(envelopes: SyncEnvelope[]): Promise<number> {
+  let applied = 0;
+  await db.transaction(
+    'rw',
+    [
+      db.sync_events,
+      db.parties,
+      db.items,
+      db.godowns,
+      db.invoices,
+      db.rokad_entries,
+      db.holayti_entries,
+      db.stock_transfers,
+      db.bom_recipes,
+      db.production_runs,
+      db.employees,
+      db.salary_slips,
+      db.tds_entries,
+      db.reminders,
+      db.settings,
+    ],
+    async () => {
+      for (const ev of envelopes) {
+        const existing = await db.sync_events.get(ev.id);
+        if (existing && existing.updated_at >= ev.updated_at) continue;
+
+        await db.sync_events.put({ ...ev, sync_status: 'synced' });
+        const payload = ev.payload as Record<string, unknown>;
+        switch (ev.entity_type) {
+          case 'party':
+            await db.parties.put(payload as unknown as Party);
+            break;
+          case 'item':
+            await db.items.put(payload as unknown as InventoryItem);
+            break;
+          case 'godown':
+            await db.godowns.put(payload as unknown as Godown);
+            break;
+          case 'invoice':
+            await db.invoices.put(payload as unknown as Invoice);
+            break;
+          case 'rokad':
+            await db.rokad_entries.put(payload as unknown as RokadEntry);
+            break;
+          case 'holayti':
+            await db.holayti_entries.put(payload as unknown as HolaytiEntry);
+            break;
+          case 'stock_transfer':
+            await db.stock_transfers.put(payload as unknown as StockTransfer);
+            break;
+          case 'bom':
+            await db.bom_recipes.put(payload as unknown as BomRecipe);
+            break;
+          case 'production_run':
+            await db.production_runs.put(payload as unknown as ProductionRun);
+            break;
+          case 'employee':
+            await db.employees.put(payload as unknown as Employee);
+            break;
+          case 'salary_slip':
+            await db.salary_slips.put(payload as unknown as SalarySlip);
+            break;
+          case 'tds_entry':
+            await db.tds_entries.put(payload as unknown as TdsEntry);
+            break;
+          case 'reminder':
+            await db.reminders.put(payload as unknown as TaskReminder);
+            break;
+          case 'settings':
+            await db.settings.put(payload as unknown as CompanySettings);
+            break;
+        }
+        applied++;
+      }
+    }
+  );
+  return applied;
+}
+
+export async function markAllEventsSynced(): Promise<void> {
+  const pending = await db.sync_events.where('sync_status').equals('pending').toArray();
+  if (pending.length === 0) return;
+  await db.sync_events.bulkPut(pending.map((e) => ({ ...e, sync_status: 'synced' })));
+}

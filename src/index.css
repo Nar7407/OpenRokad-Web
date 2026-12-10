@@ -1,0 +1,80 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Inter", "Noto Sans Devanagari", system-ui, sans-serif;
+  --font-sans: "Inter", "Noto Sans Devanagari", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+    background-color: #F1F5F9;
+    color: #0F172A;
+    font-size: 13px;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+  }
+
+  /* High-visibility Amber/Gold keyboard focus ring across all inputs/selects/buttons */
+  input:not([type="checkbox"]):not([type="radio"]):focus,
+  select:focus,
+  textarea:focus {
+    outline: none;
+    border-color: #D97706 !important;
+    box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.35);
+    background-color: rgba(255, 251, 235, 0.55);
+  }
+
+  button:focus-visible {
+    outline: 2px solid #D97706;
+    outline-offset: 1px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Dense 34px input & 36px spreadsheet row utilities */
+.dense-input {
+  height: 34px;
+  border-radius: 4px;
+  border: 1px solid #CBD5E1;
+  background-color: #FFFFFF;
+  padding: 0 8px;
+  font-size: 12.5px;
+  color: #0F172A;
+}
+
+.dense-row {
+  height: 36px;
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  #printable-invoice-area,
+  #printable-invoice-area *,
+  #printable-salary-sheet,
+  #printable-salary-sheet * {
+    visibility: visible;
+  }
+  #printable-invoice-area,
+  #printable-salary-sheet {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    box-shadow: none !important;
+    border: none !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+}

@@ -1,0 +1,791 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useEffect, useMemo, useState } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import {
+  BarChart3,
+  BookOpen,
+  Columns2,
+  Database,
+  FilePlus2,
+  Languages,
+  Lock,
+  Menu,
+  Package,
+  PanelLeftClose,
+  PanelLeftOpen,
+  ReceiptIndianRupee,
+  ShoppingCart,
+  Users,
+  Wrench,
+  X,
+} from 'lucide-react';
+import { db, saveSettings } from './db/database';
+import { initializeSystemDefaults } from './db/seed';
+import {
+  buildAllJournals,
+  computeAllPartyBalances,
+  computeRokadCashForDate,
+  computeTrialBalance,
+} from './engine/accounting';
+import { formatINR, todayISO } from './i18n/translations';
+import type { AccountingNotation, Language, UserRoleProfile } from './types/models';
+import { CompanySetupModal } from './components/CompanySetupModal';
+import { RokadPannaView } from './components/RokadPannaView';
+import { FastBillingView } from './components/FastBillingView';
+import { PartiesFardiView } from './components/PartiesFardiView';
+import { InventoryView } from './components/InventoryView';
+import { ReportsView } from './components/ReportsView';
+import { ErpToolsView } from './components/ErpToolsView';
+import { SyncSettingsView } from './components/SyncSettingsView';
+
+type ModuleId =
+  | 'rokad'
+  | 'sale'
+  | 'purchase'
+  | 'parties'
+  | 'inventory'
+  | 'reports'
+  | 'tools'
+  | 'sync';
+
+interface NavDef {
+  id: ModuleId;
+  labelEn: string;
+  labelHi: string;
+  shortcut?: string;
+  icon: React.ReactNode;
+}
+
+const NAV_ITEMS: NavDef[] = [
+  { id: 'rokad', labelEn: 'Rokad Panna', labelHi: 'रोकड़ पन्ना', shortcut: 'F4', icon: <BookOpen className="w-4 h-4 shrink-0" /> },
+  { id: 'sale', labelEn: 'Sales Billing', labelHi: 'बिक्री बिल', shortcut: 'F2', icon: <ReceiptIndianRupee className="w-4 h-4 shrink-0" /> },
+  { id: 'purchase', labelEn: 'Purchase Bill', labelHi: 'खरीद बिल', shortcut: 'F3', icon: <ShoppingCart className="w-4 h-4 shrink-0" /> },
+  { id: 'parties', labelEn: 'Parties & Takada', labelHi: 'पार्टी व तकादा', shortcut: 'F5', icon: <Users className="w-4 h-4 shrink-0" /> },
+  { id: 'inventory', labelEn: 'Stock & Godown', labelHi: 'स्टॉक व गोदाम', icon: <Package className="w-4 h-4 shrink-0" /> },
+  { id: 'reports', labelEn: 'GST & Final A/c', labelHi: 'GST व फाइनल खाते', icon: <BarChart3 className="w-4 h-4 shrink-0" /> },
+  { id: 'tools', labelEn: 'Payroll & Tools', labelHi: 'वेतन व टूल्स', icon: <Wrench className="w-4 h-4 shrink-0" /> },
+  { id: 'sync', labelEn: 'Sync & Pen-Drive', labelHi: 'सिंक व पेन-ड्राइव', icon: <Database className="w-4 h-4 shrink-0" /> },
+];
+
+export default function App() {
+  const [dbReady, setDbReady] = useState(false);
+
+  // MDI Tabbed Workspace & Split Pane state
+  const [openTabs, setOpenTabs] = useState<ModuleId[]>(['rokad', 'sale']);
+  const [activeTab, setActiveTab] = useState<ModuleId>('rokad');
+  const [splitPane, setSplitPane] = useState(false);
+  const [rightPaneTab, setRightPaneTab] = useState<ModuleId>('sale');
+
+  // Collapsible Left Rail (200px expanded, 52px collapsed) + Mobile drawer
+  const [railCollapsed, setRailCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // PIN Switch Dialog
+  const [pinTargetUser, setPinTargetUser] = useState<UserRoleProfile | null>(null);
+  const [pinInput, setPinInput] = useState('');
+  const [pinError, setPinError] = useState('');
+
+  useEffect(() => {
+    initializeSystemDefaults()
+      .then(() => setDbReady(true))
+      .catch((err) => {
+        console.error('Failed to initialize offline DB:', err);
+        setDbReady(true);
+      });
+  }, []);
+
+  // Reactive IndexedDB Queries
+  const settings = useLiveQuery(() => db.settings.get('default'), [dbReady]);
+  const parties = useLiveQuery(() => db.parties.toArray(), [dbReady]) ?? [];
+  const items = useLiveQuery(() => db.items.toArray(), [dbReady]) ?? [];
+  const godowns = useLiveQuery(() => db.godowns.toArray(), [dbReady]) ?? [];
+  const invoices = useLiveQuery(() => db.invoices.toArray(), [dbReady]) ?? [];
+  const rokadEntries = useLiveQuery(() => db.rokad_entries.toArray(), [dbReady]) ?? [];
+  const holaytiEntries = useLiveQuery(() => db.holayti_entries.toArray(), [dbReady]) ?? [];
+  const stockTransfers = useLiveQuery(() => db.stock_transfers.toArray(), [dbReady]) ?? [];
+  const bomRecipes = useLiveQuery(() => db.bom_recipes.toArray(), [dbReady]) ?? [];
+  const productionRuns = useLiveQuery(() => db.production_runs.toArray(), [dbReady]) ?? [];
+  const employees = useLiveQuery(() => db.employees.toArray(), [dbReady]) ?? [];
+  const salarySlips = useLiveQuery(() => db.salary_slips.toArray(), [dbReady]) ?? [];
+  const tdsEntries = useLiveQuery(() => db.tds_entries.toArray(), [dbReady]) ?? [];
+  const reminders = useLiveQuery(() => db.reminders.toArray(), [dbReady]) ?? [];
+  const syncEvents = useLiveQuery(() => db.sync_events.toArray(), [dbReady]) ?? [];
+
+  const lang: Language = settings?.language ?? 'en';
+  const notation: AccountingNotation = settings?.notation ?? 'mahajani';
+
+  const activeUser: UserRoleProfile = useMemo(() => {
+    if (!settings?.users?.length) {
+      return {
+        id: 'usr_owner',
+        name: 'Sethji (Owner)',
+        role: 'Owner',
+        pin: '1234',
+        canCreate: true,
+        canEdit: true,
+        canDelete: true,
+        canViewReports: true,
+        canManageSettings: true,
+      };
+    }
+    return settings.users.find((u) => u.id === settings.activeUserId) ?? settings.users[0];
+  }, [settings]);
+
+  // Unified Silent Double-Entry Background Journals
+  const journals = useMemo(() => {
+    if (!settings) return [];
+    return buildAllJournals(settings, parties, invoices, rokadEntries);
+  }, [settings, parties, invoices, rokadEntries]);
+
+  const partyBalances = useMemo(
+    () => computeAllPartyBalances(parties, journals),
+    [parties, journals]
+  );
+
+  const trialBalance = useMemo(() => computeTrialBalance(journals), [journals]);
+
+  // Live Cash-in-Hand Ticker (always up to date for today)
+  const liveCashInHand = useMemo(() => {
+    if (!settings) return 0;
+    return computeRokadCashForDate(
+      todayISO(),
+      settings.openingCashBalance,
+      rokadEntries,
+      invoices
+    ).closingForDay;
+  }, [settings, rokadEntries, invoices]);
+
+  const pendingSyncCount = useMemo(
+    () => syncEvents.filter((e) => e.sync_status !== 'synced').length,
+    [syncEvents]
+  );
+
+  const openAndFocusTab = (id: ModuleId) => {
+    setOpenTabs((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    setActiveTab(id);
+    setMobileMenuOpen(false);
+  };
+
+  const closeTab = (id: ModuleId, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (openTabs.length <= 1) return;
+    const next = openTabs.filter((t) => t !== id);
+    setOpenTabs(next);
+    if (activeTab === id) {
+      setActiveTab(next[next.length - 1]);
+    }
+    if (rightPaneTab === id) {
+      setRightPaneTab(next[0]);
+    }
+  };
+
+  // Global Shop-Counter Keyboard Shortcuts (F2 Sale, F3 Purchase, F4 Rokad, F5 Parties)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'F2') {
+        e.preventDefault();
+        openAndFocusTab('sale');
+      } else if (e.key === 'F3') {
+        e.preventDefault();
+        openAndFocusTab('purchase');
+      } else if (e.key === 'F4') {
+        e.preventDefault();
+        openAndFocusTab('rokad');
+      } else if (e.key === 'F5') {
+        e.preventDefault();
+        openAndFocusTab('parties');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Auto-Backup on Exit (writes lightweight snapshot timestamp + envelopes to localStorage without blocking unload)
+  useEffect(() => {
+    if (!settings?.syncConfig?.autoBackupOnExit) return;
+    const handleUnload = () => {
+      try {
+        localStorage.setItem(
+          'khatapanna_last_exit_backup',
+          JSON.stringify({ exportedAt: Date.now(), count: syncEvents.length, events: syncEvents })
+        );
+        localStorage.setItem('khatapanna_last_exit_backup_meta', new Date().toLocaleString());
+      } catch {
+        // Ignore storage quota issues on unload
+      }
+    };
+    window.addEventListener('beforeunload', handleUnload);
+    return () => window.removeEventListener('beforeunload', handleUnload);
+  }, [settings?.syncConfig?.autoBackupOnExit, syncEvents]);
+
+  const toggleLanguage = async () => {
+    if (!settings) return;
+    await saveSettings({ ...settings, language: lang === 'en' ? 'hi' : 'en' });
+  };
+
+  const toggleNotation = async () => {
+    if (!settings) return;
+    await saveSettings({
+      ...settings,
+      notation: notation === 'mahajani' ? 'western' : 'mahajani',
+    });
+  };
+
+  const handleRequestSwitchUser = async (userId: string) => {
+    if (!settings) return;
+    const target = settings.users.find((u) => u.id === userId);
+    if (!target || target.id === activeUser.id) return;
+    if (settings.requirePinLock) {
+      setPinTargetUser(target);
+      setPinInput('');
+      setPinError('');
+    } else {
+      await saveSettings({ ...settings, activeUserId: target.id });
+    }
+  };
+
+  const handleConfirmPinSwitch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!settings || !pinTargetUser) return;
+    if (pinInput.trim() !== pinTargetUser.pin) {
+      setPinError(`Invalid PIN for ${pinTargetUser.name}.`);
+      return;
+    }
+    await saveSettings({ ...settings, activeUserId: pinTargetUser.id });
+    setPinTargetUser(null);
+    setPinInput('');
+    setPinError('');
+  };
+
+  const handleQuickSwitchFirm = async (firmId: string) => {
+    if (!settings) return;
+    const f = settings.firms.find((x) => x.id === firmId);
+    if (!f) return;
+    await saveSettings({
+      ...settings,
+      activeFirmId: f.id,
+      firmName: f.firmName,
+      firmNameHi: f.firmNameHi,
+      gstin: f.gstin,
+      financialYear: f.financialYear,
+      stateCode: f.stateCode,
+      stateName: f.stateName,
+    });
+  };
+
+  const renderModule = (moduleId: ModuleId) => {
+    if (!settings) return null;
+    switch (moduleId) {
+      case 'rokad':
+        return (
+          <RokadPannaView
+            lang={lang}
+            notation={notation}
+            settings={settings}
+            activeUser={activeUser}
+            parties={parties}
+            rokadEntries={rokadEntries}
+            holaytiEntries={holaytiEntries}
+            invoices={invoices}
+            partyBalances={partyBalances}
+          />
+        );
+      case 'sale':
+        return (
+          <FastBillingView
+            key="billing-sale"
+            lang={lang}
+            initialType="sale"
+            settings={settings}
+            activeUser={activeUser}
+            parties={parties}
+            items={items}
+            godowns={godowns}
+            invoices={invoices}
+            partyBalances={partyBalances}
+          />
+        );
+      case 'purchase':
+        return (
+          <FastBillingView
+            key="billing-purchase"
+            lang={lang}
+            initialType="purchase"
+            settings={settings}
+            activeUser={activeUser}
+            parties={parties}
+            items={items}
+            godowns={godowns}
+            invoices={invoices}
+            partyBalances={partyBalances}
+          />
+        );
+      case 'parties':
+        return (
+          <PartiesFardiView
+            lang={lang}
+            notation={notation}
+            settings={settings}
+            activeUser={activeUser}
+            parties={parties}
+            invoices={invoices}
+            rokadEntries={rokadEntries}
+            journals={journals}
+          />
+        );
+      case 'inventory':
+        return (
+          <InventoryView
+            lang={lang}
+            items={items}
+            godowns={godowns}
+            transfers={stockTransfers}
+            bomRecipes={bomRecipes}
+            productionRuns={productionRuns}
+          />
+        );
+      case 'reports':
+        return (
+          <ReportsView
+            lang={lang}
+            notation={notation}
+            settings={settings}
+            activeUser={activeUser}
+            parties={parties}
+            items={items}
+            invoices={invoices}
+            rokadEntries={rokadEntries}
+            tdsEntries={tdsEntries}
+            journals={journals}
+          />
+        );
+      case 'tools':
+        return (
+          <ErpToolsView
+            lang={lang}
+            settings={settings}
+            activeUser={activeUser}
+            parties={parties}
+            items={items}
+            invoices={invoices}
+            rokadEntries={rokadEntries}
+            employees={employees}
+            salarySlips={salarySlips}
+            reminders={reminders}
+            partyBalances={partyBalances}
+            trialBalanceBalanced={trialBalance.isBalanced}
+          />
+        );
+      case 'sync':
+        return (
+          <SyncSettingsView
+            lang={lang}
+            settings={settings}
+            activeUser={activeUser}
+            syncEvents={syncEvents}
+            onSwitchUser={handleRequestSwitchUser}
+          />
+        );
+    }
+  };
+
+  if (!dbReady || !settings) {
+    return (
+      <div className="h-screen w-screen bg-[#F1F5F9] flex items-center justify-center text-slate-700 text-sm font-medium">
+        Loading Offline Bahi-Khata Ledger...
+      </div>
+    );
+  }
+
+  return (
+    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#F1F5F9] text-slate-900 select-none">
+      {/* PERSISTENT 44px DEEP SLATE NAVY COMMAND HEADER */}
+      <header className="no-print h-[44px] bg-[#0F172A] text-[#F8FAFC] border-b border-slate-800 px-2.5 flex items-center justify-between gap-2 shrink-0 z-30">
+        {/* Left: Mobile Menu / Rail Toggle + Firm Switcher + GSTIN + FY */}
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            onClick={() => setMobileMenuOpen((v) => !v)}
+            className="md:hidden p-1 rounded hover:bg-slate-800 text-slate-300"
+            title="Menu"
+          >
+            <Menu className="w-4 h-4" />
+          </button>
+          <button
+            onClick={() => setRailCollapsed((v) => !v)}
+            className="hidden md:flex p-1 rounded hover:bg-slate-800 text-slate-300"
+            title={railCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}
+          >
+            {railCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+          </button>
+
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="font-bold text-sm tracking-tight text-amber-400 shrink-0">
+              {lang === 'hi' ? 'खाता पन्ना' : 'KhataPanna'}
+            </span>
+            <span className="text-slate-600 hidden sm:inline">|</span>
+            <select
+              aria-label="Active Company"
+              value={settings.activeFirmId}
+              onChange={(e) => handleQuickSwitchFirm(e.target.value)}
+              className="hidden sm:block h-[28px] max-w-[210px] truncate bg-slate-800/90 text-[#F8FAFC] border border-slate-700 rounded px-2 text-xs font-medium"
+            >
+              {settings.firms.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {lang === 'hi' ? f.firmNameHi : f.firmName}
+                </option>
+              ))}
+            </select>
+            {settings.gstin && (
+              <span className="hidden xl:inline-block font-mono text-[11px] text-slate-400">
+                GSTIN: {settings.gstin}
+              </span>
+            )}
+            <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[10px] font-semibold text-amber-300 shrink-0">
+              {settings.financialYear}
+            </span>
+          </div>
+        </div>
+
+        {/* Center: Visible Keyboard Shortcut Badges */}
+        <div className="hidden lg:flex items-center gap-1">
+          {[
+            { id: 'sale' as ModuleId, k: 'F2', lbl: lang === 'hi' ? 'बिक्री' : 'Sale' },
+            { id: 'purchase' as ModuleId, k: 'F3', lbl: lang === 'hi' ? 'खरीद' : 'Purchase' },
+            { id: 'rokad' as ModuleId, k: 'F4', lbl: lang === 'hi' ? 'रोकड़' : 'Rokad' },
+            { id: 'parties' as ModuleId, k: 'F5', lbl: lang === 'hi' ? 'पार्टी' : 'Party' },
+          ].map((s) => (
+            <button
+              key={s.id}
+              onClick={() => openAndFocusTab(s.id)}
+              className={`h-[26px] px-2 rounded text-[11px] font-medium flex items-center gap-1 border transition-colors ${
+                activeTab === s.id
+                  ? 'bg-amber-500 text-slate-950 border-amber-400 font-bold'
+                  : 'bg-slate-800/80 text-slate-200 border-slate-700 hover:bg-slate-700'
+              }`}
+            >
+              <span className="font-mono font-bold text-[10px] opacity-85">{s.k}</span>
+              <span>{s.lbl}</span>
+            </button>
+          ))}
+        </div>
+
+        {/* Right: Live Cash-in-Hand Ticker, Mahajani/Western, EN/हिं, Role, Sync */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {/* Live Cash Ticker */}
+          <button
+            onClick={() => openAndFocusTab('rokad')}
+            title="Live Cash-in-Hand (Rokad Closing Balance)"
+            className="h-[28px] px-2 rounded bg-emerald-950/90 border border-emerald-700/70 flex items-center gap-1.5 text-xs"
+          >
+            <span className="text-[10px] uppercase tracking-wider text-emerald-300 font-semibold hidden sm:inline">
+              {lang === 'hi' ? 'रोकड़' : 'Cash'}
+            </span>
+            <span className="font-mono tabular-nums font-bold text-emerald-300">
+              {formatINR(liveCashInHand)}
+            </span>
+          </button>
+
+          {/* Mahajani vs Western Dual Accounting Toggle */}
+          <button
+            onClick={toggleNotation}
+            title="Switch Accounting Notation (Mahajani Jama/Naam vs Western Dr/Cr)"
+            className="hidden sm:flex h-[28px] px-2 rounded bg-slate-800 border border-slate-700 hover:bg-slate-700 text-[11px] font-semibold items-center gap-1 text-slate-200"
+          >
+            <span>{notation === 'mahajani' ? 'Mahajani' : 'Dr / Cr'}</span>
+          </button>
+
+          {/* EN / हिं Language Toggle */}
+          <button
+            onClick={toggleLanguage}
+            title="Toggle English / Hindi"
+            className="h-[28px] px-2 rounded bg-slate-800 border border-slate-700 hover:bg-slate-700 text-[11px] font-semibold flex items-center gap-1 text-amber-300"
+          >
+            <Languages className="w-3.5 h-3.5" />
+            <span>{lang === 'en' ? 'EN / हिं' : 'हिं / EN'}</span>
+          </button>
+
+          {/* Sync Queue Indicator */}
+          <button
+            onClick={() => openAndFocusTab('sync')}
+            title="Offline Event Queue & Pen-Drive Sync"
+            className="hidden md:flex h-[28px] px-2 rounded bg-slate-800 border border-slate-700 hover:bg-slate-700 text-[11px] font-mono items-center gap-1 text-slate-300"
+          >
+            <Database className="w-3 h-3 text-emerald-400" />
+            <span>{pendingSyncCount}</span>
+          </button>
+
+          {/* Active User Role */}
+          <select
+            aria-label="Active User Role"
+            value={activeUser.id}
+            onChange={(e) => handleRequestSwitchUser(e.target.value)}
+            className="hidden xl:block h-[28px] bg-slate-800 text-slate-200 border border-slate-700 rounded px-1.5 text-[11px] font-medium"
+          >
+            {settings.users.map((u) => (
+              <option key={u.id} value={u.id}>
+                {u.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      </header>
+
+      {/* BODY: SLIM LEFT RAIL + MDI WORKSPACE */}
+      <div className="flex-1 flex min-h-0 overflow-hidden relative">
+        {/* Desktop Slim Left Rail (200px or 52px collapsed) */}
+        <aside
+          className={`no-print hidden md:flex flex-col bg-[#0F172A] text-[#F8FAFC] border-r border-slate-800 shrink-0 transition-all duration-150 ${
+            railCollapsed ? 'w-[52px]' : 'w-[200px]'
+          }`}
+        >
+          <nav className="flex-1 py-2 px-1.5 space-y-0.5 overflow-y-auto">
+            {NAV_ITEMS.map((item) => {
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => openAndFocusTab(item.id)}
+                  title={lang === 'hi' ? item.labelHi : item.labelEn}
+                  className={`w-full h-[34px] px-2 rounded flex items-center justify-between text-xs font-medium transition-colors ${
+                    isActive
+                      ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 font-semibold'
+                      : 'text-slate-300 hover:bg-slate-800 hover:text-white border border-transparent'
+                  }`}
+                >
+                  <span className="flex items-center gap-2 min-w-0 truncate">
+                    {item.icon}
+                    {!railCollapsed && (
+                      <span className="truncate">{lang === 'hi' ? item.labelHi : item.labelEn}</span>
+                    )}
+                  </span>
+                  {!railCollapsed && item.shortcut && (
+                    <span className="font-mono text-[10px] px-1 py-0.5 rounded bg-slate-800 text-slate-400">
+                      {item.shortcut}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {!railCollapsed && (
+            <div className="p-2 border-t border-slate-800 text-[10px] text-slate-400 space-y-0.5">
+              <div className="flex items-center justify-between">
+                <span>Role</span>
+                <span className="font-semibold text-slate-200">{activeUser.role.split(' ')[0]}</span>
+              </div>
+              {settings.freezeDate && (
+                <div className="flex items-center justify-between text-amber-400">
+                  <span>Frozen ≤</span>
+                  <span className="font-mono">{settings.freezeDate}</span>
+                </div>
+              )}
+              <div className="flex items-center justify-between">
+                <span>Trial Bal</span>
+                <span className={trialBalance.isBalanced ? 'text-emerald-400 font-semibold' : 'text-red-400 font-semibold'}>
+                  {trialBalance.isBalanced ? 'Balanced' : 'Check'}
+                </span>
+              </div>
+            </div>
+          )}
+        </aside>
+
+        {/* Mobile Drawer */}
+        {mobileMenuOpen && (
+          <div className="no-print fixed inset-0 z-40 md:hidden flex">
+            <div className="w-[220px] bg-[#0F172A] text-[#F8FAFC] h-full p-2 flex flex-col gap-1 shadow-xl">
+              <div className="flex items-center justify-between px-2 py-1.5 border-b border-slate-800 mb-1">
+                <span className="font-bold text-amber-400 text-sm">{settings.firmName}</span>
+                <button onClick={() => setMobileMenuOpen(false)} className="text-slate-400">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              {NAV_ITEMS.map((item) => (
+                <button
+                  key={item.id}
+                  onClick={() => openAndFocusTab(item.id)}
+                  className={`w-full h-[36px] px-2.5 rounded flex items-center gap-2 text-xs font-medium ${
+                    activeTab === item.id ? 'bg-amber-500 text-slate-950 font-bold' : 'text-slate-200 hover:bg-slate-800'
+                  }`}
+                >
+                  {item.icon}
+                  <span>{lang === 'hi' ? item.labelHi : item.labelEn}</span>
+                </button>
+              ))}
+            </div>
+            <div className="flex-1 bg-black/40" onClick={() => setMobileMenuOpen(false)} />
+          </div>
+        )}
+
+        {/* RIGHT MAIN AREA: MDI TAB BAR + SINGLE / SPLIT PANE WORKSPACE */}
+        <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+          {/* MDI Open Windows Tab Strip */}
+          <div className="no-print h-[34px] bg-slate-200 border-b border-[#CBD5E1] px-2 flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-1 overflow-x-auto h-full pt-1">
+              {openTabs.map((tabId) => {
+                const def = NAV_ITEMS.find((n) => n.id === tabId)!;
+                const isActive = activeTab === tabId;
+                return (
+                  <div
+                    key={tabId}
+                    onClick={() => setActiveTab(tabId)}
+                    className={`h-full px-2.5 rounded-t border-t-2 border-x text-xs flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors ${
+                      isActive
+                        ? 'bg-white text-slate-900 border-t-[#D97706] border-x-[#CBD5E1] font-semibold -mb-[1px] pb-[1px]'
+                        : 'bg-slate-100 text-slate-600 border-t-transparent border-x-slate-300 hover:bg-white/70'
+                    }`}
+                  >
+                    {def.icon}
+                    <span>{lang === 'hi' ? def.labelHi : def.labelEn}</span>
+                    {openTabs.length > 1 && (
+                      <button
+                        onClick={(e) => closeTab(tabId, e)}
+                        className="ml-0.5 p-0.5 rounded hover:bg-slate-200 text-slate-400 hover:text-slate-800"
+                        title="Close Tab"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+
+              {/* Quick Open Tab Dropdown Button */}
+              <button
+                onClick={() => {
+                  const nextClosed = NAV_ITEMS.find((n) => !openTabs.includes(n.id));
+                  if (nextClosed) openAndFocusTab(nextClosed.id);
+                }}
+                title="Open another module tab"
+                className="h-[24px] px-1.5 mb-1 rounded text-slate-600 hover:bg-slate-300/70 flex items-center gap-1 text-[11px]"
+              >
+                <FilePlus2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {/* Split-Pane Multi-Tasking Control */}
+            <div className="hidden lg:flex items-center gap-1.5 shrink-0">
+              {splitPane && (
+                <div className="flex items-center gap-1 text-[11px]">
+                  <span className="text-slate-600 font-medium">Right Pane:</span>
+                  <select
+                    aria-label="Split Right Pane Module"
+                    value={rightPaneTab}
+                    onChange={(e) => setRightPaneTab(e.target.value as ModuleId)}
+                    className="h-[24px] px-1.5 rounded border border-[#CBD5E1] bg-white text-xs font-medium"
+                  >
+                    {NAV_ITEMS.map((n) => (
+                      <option key={n.id} value={n.id}>
+                        {lang === 'hi' ? n.labelHi : n.labelEn}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              <button
+                onClick={() => {
+                  setSplitPane((v) => {
+                    const next = !v;
+                    setRailCollapsed(next);
+                    if (next && rightPaneTab === activeTab) {
+                      setRightPaneTab(activeTab === 'rokad' ? 'sale' : 'rokad');
+                    }
+                    return next;
+                  });
+                }}
+                className={`h-[26px] px-2 rounded text-[11px] font-semibold border flex items-center gap-1 ${
+                  splitPane
+                    ? 'bg-[#0F172A] text-amber-300 border-[#0F172A]'
+                    : 'bg-white text-slate-700 border-[#CBD5E1] hover:bg-slate-50'
+                }`}
+                title="Toggle Side-by-Side Multi-Tasking Split Pane"
+              >
+                <Columns2 className="w-3.5 h-3.5" />
+                <span>{splitPane ? 'Split On' : 'Split Pane'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* LIVE WORKSPACE CANVAS */}
+          <div className="flex-1 flex min-h-0 overflow-hidden select-text">
+            {splitPane ? (
+              <div className="grid grid-cols-2 w-full h-full divide-x-2 divide-[#0F172A] overflow-hidden">
+                <div className="min-w-0 min-h-0 overflow-hidden flex flex-col">
+                  {renderModule(activeTab)}
+                </div>
+                <div className="min-w-0 min-h-0 overflow-hidden flex flex-col">
+                  {renderModule(rightPaneTab)}
+                </div>
+              </div>
+            ) : (
+              <div className="w-full h-full min-w-0 min-h-0 overflow-hidden flex flex-col">
+                {renderModule(activeTab)}
+              </div>
+            )}
+          </div>
+        </main>
+      </div>
+
+      {/* FIRST-LAUNCH COMPANY SETUP MODAL */}
+      {!settings.setupCompleted && (
+        <CompanySetupModal settings={settings} onComplete={() => {}} />
+      )}
+
+      {/* PIN VERIFICATION MODAL FOR ROLE SWITCH */}
+      {pinTargetUser && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmPinSwitch}
+            className="bg-white border border-[#CBD5E1] rounded w-full max-w-xs p-4 space-y-3 shadow-lg"
+          >
+            <div className="flex items-center justify-between border-b border-[#CBD5E1] pb-2">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                <Lock className="w-4 h-4 text-amber-600" />
+                <span>Enter PIN for {pinTargetUser.name}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPinTargetUser(null)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="text-[11px] text-slate-500">
+              Role: <strong>{pinTargetUser.role}</strong>
+            </div>
+            <input
+              type="password"
+              autoFocus
+              maxLength={8}
+              value={pinInput}
+              onChange={(e) => setPinInput(e.target.value)}
+              placeholder="Enter 4-digit PIN"
+              className="w-full h-[36px] px-3 text-sm font-mono tracking-widest border border-[#CBD5E1] rounded"
+            />
+            {pinError && <div className="text-xs text-[#B91C1C] font-semibold">{pinError}</div>}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPinTargetUser(null)}
+                className="h-[32px] px-3 rounded border border-[#CBD5E1] text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="h-[32px] px-3 rounded bg-[#0F172A] text-white text-xs font-semibold"
+              >
+                Unlock Role
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}
