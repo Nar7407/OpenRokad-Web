@@ -16,6 +16,8 @@ import type {
   SyncEnvelope,
   TaskReminder,
   TdsEntry,
+  UchantiEntry,
+  UchantiSettlementMode,
 } from '../types/models';
 import { round3 } from '../engine/talpati';
 
@@ -48,6 +50,7 @@ export class KhataPannaDB extends Dexie {
   invoices!: Table<Invoice, string>;
   rokad_entries!: Table<RokadEntry, string>;
   holayti_entries!: Table<HolaytiEntry, string>;
+  uchanti_entries!: Table<UchantiEntry, string>;
   stock_transfers!: Table<StockTransfer, string>;
   bom_recipes!: Table<BomRecipe, string>;
   production_runs!: Table<ProductionRun, string>;
@@ -77,6 +80,24 @@ export class KhataPannaDB extends Dexie {
       invoices: 'id, invoiceNo, type, date, partyId, updated_at',
       rokad_entries: 'id, date, side, partyId, linkedInvoiceId, updated_at',
       holayti_entries: 'id, date, side, head, updated_at',
+      stock_transfers: 'id, date, itemId, fromGodownId, toGodownId, updated_at',
+      bom_recipes: 'id, name, finishedItemId, updated_at',
+      production_runs: 'id, date, bomId, updated_at',
+      employees: 'id, name, wageBasis, updated_at',
+      salary_slips: 'id, month, date, employeeId, updated_at',
+      tds_entries: 'id, date, partyId, section, updated_at',
+      reminders: 'id, dueDate, completed, updated_at',
+      settings: 'id, updated_at',
+    });
+    this.version(3).stores({
+      sync_events: 'id, entity_type, updated_at, device_id, is_deleted, sync_status',
+      parties: 'id, name, alias, role, gstin, city, area, updated_at',
+      items: 'id, name, barcode, hsnCode, category, itemGroup, updated_at',
+      godowns: 'id, name, updated_at',
+      invoices: 'id, invoiceNo, type, date, partyId, updated_at',
+      rokad_entries: 'id, date, side, partyId, linkedInvoiceId, updated_at',
+      holayti_entries: 'id, date, side, head, updated_at',
+      uchanti_entries: 'id, date, holderName, status, updated_at',
       stock_transfers: 'id, date, itemId, fromGodownId, toGodownId, updated_at',
       bom_recipes: 'id, name, finishedItemId, updated_at',
       production_runs: 'id, date, bomId, updated_at',
@@ -196,6 +217,159 @@ export async function saveHolaytiEntry(entry: HolaytiEntry): Promise<void> {
   await db.transaction('rw', db.holayti_entries, db.sync_events, async () => {
     await db.holayti_entries.put(stamped);
     await recordSyncEnvelope('holayti', stamped, Boolean(stamped.is_deleted));
+  });
+}
+
+/** Issue a temporary Uchanti cash advance (and optionally post cash outflow to Rokad Panna) */
+export async function saveUchantiEntry(
+  entry: UchantiEntry,
+  postCashOutToRokad = true
+): Promise<void> {
+  await assertNotFrozen(entry.date);
+  const now = Date.now();
+  await db.transaction('rw', [db.uchanti_entries, db.rokad_entries, db.sync_events], async () => {
+    let linkedRokadId = entry.linkedRokadId;
+    if (postCashOutToRokad && !entry.is_deleted && entry.status === 'open' && !linkedRokadId && entry.amountGiven > 0) {
+      const rkdId = generateId('rkd');
+      linkedRokadId = rkdId;
+      const rkd: RokadEntry = {
+        id: rkdId,
+        voucherNo: `UCH-${entry.id.replace(/[^a-z0-9]/gi, '').slice(-4).toUpperCase()}`,
+        date: entry.date,
+        side: 'naam',
+        partyId: `uchanti_${entry.id}`,
+        partyName: `Uchanti: ${entry.holderName}`,
+        partyNameHi: `उचंती: ${entry.holderName}`,
+        cashAmount: entry.amountGiven,
+        discountAmount: 0,
+        interestOrExpenseAmount: 0,
+        interestExpenseLabel: '',
+        paymentChannel: 'cash',
+        narration: `Uchanti issued (${entry.purpose || 'Temporary advance'})`,
+        updated_at: now,
+      };
+      await db.rokad_entries.put(rkd);
+      await recordSyncEnvelope('rokad', rkd, false);
+    }
+
+    const stamped: UchantiEntry = { ...entry, linkedRokadId, updated_at: now };
+    await db.uchanti_entries.put(stamped);
+    await recordSyncEnvelope('uchanti', stamped, Boolean(stamped.is_deleted));
+  });
+}
+
+/**
+ * One-click Settle Uchanti into:
+ *  - 'cash_return': Cash returns to Rokad cashbox (Jama), clearing the Uchanti account.
+ *  - 'expense': Converts Uchanti directly into Shop Expense (zero extra cash outflow, balanced journal).
+ *  - 'party_ledger': Closes Uchanti and transfers the paid amount to the chosen Party Ledger (net 0 cash change).
+ */
+export async function settleUchantiEntry(
+  entry: UchantiEntry,
+  mode: UchantiSettlementMode,
+  options: {
+    settledDate: string;
+    targetParty?: Party;
+    notes?: string;
+  }
+): Promise<void> {
+  await assertNotFrozen(options.settledDate);
+  const now = Date.now();
+  const settleAmt = entry.amountGiven;
+
+  await db.transaction('rw', [db.uchanti_entries, db.rokad_entries, db.sync_events], async () => {
+    const updated: UchantiEntry = {
+      ...entry,
+      status: 'settled',
+      amountSettled: settleAmt,
+      settledDate: options.settledDate,
+      settlementMode: mode,
+      settlementTargetPartyId: options.targetParty?.id,
+      settlementTargetPartyName: options.targetParty?.name,
+      settlementNotes: options.notes || '',
+      updated_at: now,
+    };
+    await db.uchanti_entries.put(updated);
+    await recordSyncEnvelope('uchanti', updated, false);
+
+    if (mode === 'cash_return') {
+      const rkd: RokadEntry = {
+        id: generateId('rkd'),
+        voucherNo: `UCR-${entry.id.replace(/[^a-z0-9]/gi, '').slice(-4).toUpperCase()}`,
+        date: options.settledDate,
+        side: 'jama',
+        partyId: `uchanti_${entry.id}`,
+        partyName: `Uchanti: ${entry.holderName}`,
+        partyNameHi: `उचंती वापसी: ${entry.holderName}`,
+        cashAmount: settleAmt,
+        discountAmount: 0,
+        interestOrExpenseAmount: 0,
+        interestExpenseLabel: '',
+        paymentChannel: 'cash',
+        narration: options.notes || `Uchanti cash returned by ${entry.holderName}`,
+        updated_at: now + 1,
+      };
+      await db.rokad_entries.put(rkd);
+      await recordSyncEnvelope('rokad', rkd, false);
+    } else if (mode === 'expense') {
+      // Zero extra cash leaves box: debits Shop Expense and credits Uchanti advance account
+      const rkd: RokadEntry = {
+        id: generateId('rkd'),
+        voucherNo: `UCE-${entry.id.replace(/[^a-z0-9]/gi, '').slice(-4).toUpperCase()}`,
+        date: options.settledDate,
+        side: 'naam',
+        partyId: `uchanti_${entry.id}`,
+        partyName: `Uchanti: ${entry.holderName}`,
+        partyNameHi: `उचंती खर्च: ${entry.holderName}`,
+        cashAmount: 0,
+        discountAmount: 0,
+        interestOrExpenseAmount: settleAmt,
+        interestExpenseLabel: options.notes || `Uchanti settled to Expense (${entry.purpose})`,
+        paymentChannel: 'cash',
+        narration: options.notes || `Settled Uchanti (${entry.holderName}) to Shop Expense`,
+        updated_at: now + 1,
+      };
+      await db.rokad_entries.put(rkd);
+      await recordSyncEnvelope('rokad', rkd, false);
+    } else if (mode === 'party_ledger' && options.targetParty) {
+      // Paired cash-neutral transfer: clear Uchanti (Jama) & debit Target Party (Naam)
+      const clearUchanti: RokadEntry = {
+        id: generateId('rkd'),
+        voucherNo: `UCT-${entry.id.replace(/[^a-z0-9]/gi, '').slice(-4).toUpperCase()}`,
+        date: options.settledDate,
+        side: 'jama',
+        partyId: `uchanti_${entry.id}`,
+        partyName: `Uchanti: ${entry.holderName}`,
+        partyNameHi: `उचंती समायोजन: ${entry.holderName}`,
+        cashAmount: settleAmt,
+        discountAmount: 0,
+        interestOrExpenseAmount: 0,
+        interestExpenseLabel: '',
+        paymentChannel: 'cash',
+        narration: `Uchanti settled against ${options.targetParty.name}`,
+        updated_at: now + 1,
+      };
+      const debitParty: RokadEntry = {
+        id: generateId('rkd'),
+        voucherNo: `UCP-${entry.id.replace(/[^a-z0-9]/gi, '').slice(-4).toUpperCase()}`,
+        date: options.settledDate,
+        side: 'naam',
+        partyId: options.targetParty.id,
+        partyName: options.targetParty.name,
+        partyNameHi: options.targetParty.nameHi,
+        cashAmount: settleAmt,
+        discountAmount: 0,
+        interestOrExpenseAmount: 0,
+        interestExpenseLabel: '',
+        paymentChannel: 'cash',
+        narration: options.notes || `Paid via ${entry.holderName} Uchanti`,
+        updated_at: now + 2,
+      };
+      await db.rokad_entries.put(clearUchanti);
+      await recordSyncEnvelope('rokad', clearUchanti, false);
+      await db.rokad_entries.put(debitParty);
+      await recordSyncEnvelope('rokad', debitParty, false);
+    }
   });
 }
 
@@ -592,6 +766,7 @@ export async function applyIncomingEnvelopes(envelopes: SyncEnvelope[]): Promise
       db.invoices,
       db.rokad_entries,
       db.holayti_entries,
+      db.uchanti_entries,
       db.stock_transfers,
       db.bom_recipes,
       db.production_runs,
@@ -626,6 +801,9 @@ export async function applyIncomingEnvelopes(envelopes: SyncEnvelope[]): Promise
             break;
           case 'holayti':
             await db.holayti_entries.put(payload as unknown as HolaytiEntry);
+            break;
+          case 'uchanti':
+            await db.uchanti_entries.put(payload as unknown as UchantiEntry);
             break;
           case 'stock_transfer':
             await db.stock_transfers.put(payload as unknown as StockTransfer);

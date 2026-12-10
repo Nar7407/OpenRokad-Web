@@ -9,6 +9,7 @@ export type SyncEntityType =
   | 'invoice'
   | 'rokad'
   | 'holayti'
+  | 'uchanti'
   | 'stock_transfer'
   | 'bom'
   | 'production_run'
@@ -124,6 +125,7 @@ export interface InventoryItem {
   talpatiMode?: boolean;
   mrp: number;
   wholesaleRate: number;
+  semiWholesaleRate?: number;
   retailRate: number;
   costPrice: number;
   marginPercent: number;
@@ -204,7 +206,7 @@ export interface Invoice {
   partyStateCode: string;
   isInterState: boolean;
   isRcm?: boolean; // Reverse Charge Mechanism applicable
-  priceTier: 'wholesale' | 'retail';
+  priceTier: 'wholesale' | 'semi_wholesale' | 'retail' | 'mrp';
   lines: InvoiceLine[];
   addLess: InvoiceAddLess;
   subTotalTaxable: number;
@@ -261,6 +263,27 @@ export interface HolaytiEntry {
   head: string;
   amount: number;
   narration: string;
+  is_deleted?: boolean;
+  updated_at: number;
+}
+
+/** Temporary Cash Advances (Uchanti / उचंती) given to staff, drivers, or agents */
+export type UchantiSettlementMode = 'cash_return' | 'expense' | 'party_ledger';
+
+export interface UchantiEntry {
+  id: string;
+  date: string;
+  holderName: string; // Staff / Driver / Agent name
+  purpose: string;
+  amountGiven: number;
+  amountSettled: number;
+  status: 'open' | 'settled';
+  settledDate?: string;
+  settlementMode?: UchantiSettlementMode;
+  settlementTargetPartyId?: string;
+  settlementTargetPartyName?: string;
+  settlementNotes?: string;
+  linkedRokadId?: string;
   is_deleted?: boolean;
   updated_at: number;
 }

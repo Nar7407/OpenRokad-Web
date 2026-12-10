@@ -580,3 +580,181 @@ test('ERP Engines: GSTIN checksum, Mahajani interest sandbox, Loan EMI, TDS, BRS
   assert.equal(ver.eventCount, 1);
 });
 
+test('EZY Rokad Audit Upgrade: Uchanti double-entry settlement, Last 3 Deals, Smart Mistake Finder, UPI/WhatsApp builders', async () => {
+  const { getRecentItemRates } = await import('./accounting');
+  const { runSmartMistakeFinder } = await import('./erpEngines');
+  const { buildUpiPaymentUri, buildWhatsAppShareUrl } = await import('../utils/keyboardNav');
+
+  const settings: CompanySettings = {
+    id: 'default',
+    activeFirmId: 'f1',
+    firms: [],
+    firmName: 'Test Firm',
+    firmNameHi: 'टेस्ट फर्म',
+    financialYear: 'FY 2026-27',
+    tagline: '',
+    gstin: '08AAAAA0000A1Z5',
+    stateCode: '08',
+    stateName: 'Rajasthan',
+    address: '',
+    phone: '',
+    upiId: 'merchant@upi',
+    upiPayeeName: 'Test Firm',
+    openingCashBalance: 10000,
+    openingBankBalance: 0,
+    salePrefix: 'S/',
+    purchasePrefix: 'P/',
+    estimatePrefix: 'E/',
+    challanPrefix: 'C/',
+    language: 'en',
+    notation: 'mahajani',
+    freezeDate: '',
+    activeUserId: 'u1',
+    users: [],
+    requirePinLock: false,
+    deviceId: 'DEV1',
+    syncConfig: { provider: 'none', endpointUrl: '', apiKeyOrToken: '', lanPeerUrl: '', lastSyncedAt: null, autoBackupOnExit: false },
+    updated_at: 1000,
+  };
+
+  // 1. Uchanti Issue (₹2000 Naam) + Settle as Expense (₹0 extra cash, ₹2000 expense) => Trial Balance stays balanced & Uchanti clears to 0
+  const uchIssue: RokadEntry = {
+    id: 'rk_u1',
+    voucherNo: 'UCH-01',
+    date: '2026-12-09',
+    side: 'naam',
+    partyId: 'uchanti_u1',
+    partyName: 'Uchanti: Driver Ramesh',
+    partyNameHi: 'उचंती: रमेश',
+    cashAmount: 2000,
+    discountAmount: 0,
+    interestOrExpenseAmount: 0,
+    interestExpenseLabel: '',
+    paymentChannel: 'cash',
+    narration: 'Diesel advance',
+    updated_at: 1000,
+  };
+  const uchSettleExpense: RokadEntry = {
+    id: 'rk_u2',
+    voucherNo: 'UCE-01',
+    date: '2026-12-09',
+    side: 'naam',
+    partyId: 'uchanti_u1',
+    partyName: 'Uchanti: Driver Ramesh',
+    partyNameHi: 'उचंती खर्च: रमेश',
+    cashAmount: 0,
+    discountAmount: 0,
+    interestOrExpenseAmount: 2000,
+    interestExpenseLabel: 'Diesel bill settled',
+    paymentChannel: 'cash',
+    narration: 'Settled Uchanti to Shop Expense',
+    updated_at: 1001,
+  };
+  const journals = buildAllJournals(settings, [], [], [uchIssue, uchSettleExpense]);
+  const tb = computeTrialBalance(journals);
+  assert.equal(tb.isBalanced, true);
+  const cashRow = tb.rows.find((r) => r.accountId === 'sys_cash');
+  assert.equal(cashRow?.netAmount, 8000); // 10000 - 2000 (no double cash deduction on expense settlement!)
+  const uchRow = tb.rows.find((r) => r.accountId === 'party_uchanti_u1');
+  assert.equal(uchRow?.netAmount, 0); // Cleared to 0
+  const expRow = tb.rows.find((r) => r.accountId === 'sys_expense');
+  assert.equal(expRow?.netAmount, 2000); // Booked cleanly into Shop Expense
+
+  // 2. Last 3 Deals returns qty, discountExpr, and prioritizes sameParty
+  const saleLineA = calculateInvoiceLine({
+    lineId: 'la',
+    item: sampleTextileItem,
+    godownId: 'g1',
+    isReturn: false,
+    qtyInput: '15',
+    unitUsed: 'secondary',
+    rate: 215,
+    taxMode: 'exclusive',
+    discountExpr: '5+2',
+    isInterState: false,
+  });
+  const saleLineB = calculateInvoiceLine({
+    lineId: 'lb',
+    item: sampleTextileItem,
+    godownId: 'g1',
+    isReturn: false,
+    qtyInput: '25',
+    unitUsed: 'secondary',
+    rate: 225,
+    taxMode: 'exclusive',
+    discountExpr: '3',
+    isInterState: false,
+  });
+  const invOther: Invoice = {
+    id: 'inv_o',
+    invoiceNo: 'S/10',
+    type: 'sale',
+    date: '2026-12-09',
+    partyId: 'p_other',
+    partyName: 'Other Party',
+    partyNameHi: 'अन्य पार्टी',
+    partyGstin: '',
+    partyStateCode: '08',
+    isInterState: false,
+    priceTier: 'wholesale',
+    lines: [saleLineB],
+    addLess: { freight: 0, hamali: 0, packing: 0, autoRoundOff: true, roundOffAmount: 0 },
+    subTotalTaxable: saleLineB.taxableValue,
+    totalDiscount: saleLineB.discountAmount,
+    totalCgst: saleLineB.cgstAmount,
+    totalSgst: saleLineB.sgstAmount,
+    totalIgst: 0,
+    totalCess: 0,
+    grandTotal: saleLineB.lineTotal,
+    paymentMode: 'credit',
+    amountReceived: 0,
+    cashTendered: 0,
+    cashChange: 0,
+    notes: '',
+    updated_at: 2000,
+  };
+  const invSame: Invoice = {
+    ...invOther,
+    id: 'inv_s',
+    invoiceNo: 'S/09',
+    date: '2026-12-05',
+    partyId: 'p_target',
+    partyName: 'Target Party',
+    lines: [saleLineA],
+  };
+  const deals = getRecentItemRates(sampleTextileItem.id, 'p_target', 'sale', [invOther, invSame]);
+  assert.equal(deals.length, 2);
+  assert.equal(deals[0].sameParty, true); // Target party prioritized first!
+  assert.equal(deals[0].qty, 15);
+  assert.equal(deals[0].rate, 215);
+  assert.equal(deals[0].discountExpr, '5+2');
+
+  // 3. Smart Mistake Finder flags negative cash, open Uchanti, duplicate parties, missing HSN
+  const dupP1: Party = {
+    id: 'dp1', name: 'Duplicate Trader', nameHi: 'डुप्लिकेट', alias: '', role: 'customer',
+    phone: '', whatsapp: '', gstin: '', stateCode: '08', stateName: 'Rajasthan', address: '',
+    creditLimitAmount: 0, creditLimitDays: 30, openingBalance: 0, updated_at: 1000,
+  };
+  const dupP2: Party = { ...dupP1, id: 'dp2' };
+  const badItem: InventoryItem = { ...sampleTextileItem, id: 'bad_itm', hsnCode: '', godownStock: { g1: -5 } };
+  const issues = runSmartMistakeFinder(settings, [dupP1, dupP2], [badItem], [], [], {}, true, {
+    closingCashToday: -500,
+    openUchantiCount: 1,
+    openUchantiTotal: 1500,
+  });
+  assert.ok(issues.some((i) => i.id === 'diag_neg_cash'));
+  assert.ok(issues.some((i) => i.fixType === 'open_uchanti'));
+  assert.ok(issues.some((i) => i.fixType === 'zero_negative_stock'));
+  assert.ok(issues.some((i) => i.fixType === 'set_item_hsn'));
+  assert.ok(issues.some((i) => i.fixType === 'merge_duplicate_parties'));
+
+  // 4. UPI payment URI and WhatsApp share URL builders
+  const upi = buildUpiPaymentUri({ upiId: 'merchant@upi', payeeName: 'Test Firm', amount: 1250.5, note: 'Bill S/01' });
+  assert.ok(upi.startsWith('upi://pay?'));
+  assert.ok(upi.includes('pa=merchant%40upi'));
+  assert.ok(upi.includes('am=1250.50'));
+  const wa = buildWhatsAppShareUrl('9829012345', 'Hello Takada');
+  assert.ok(wa.includes('https://wa.me/919829012345?text=Hello%20Takada'));
+});
+
+

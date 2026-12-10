@@ -17,7 +17,10 @@ import {
   Package,
   PanelLeftClose,
   PanelLeftOpen,
+  Printer,
   ReceiptIndianRupee,
+  Search,
+  ShieldCheck,
   ShoppingCart,
   Users,
   Wrench,
@@ -31,8 +34,9 @@ import {
   computeRokadCashForDate,
   computeTrialBalance,
 } from './engine/accounting';
+import { runSmartMistakeFinder } from './engine/erpEngines';
 import { formatINR, todayISO } from './i18n/translations';
-import type { AccountingNotation, Language, UserRoleProfile } from './types/models';
+import type { AccountingNotation, Invoice, Language, UserRoleProfile } from './types/models';
 import { CompanySetupModal } from './components/CompanySetupModal';
 import { RokadPannaView } from './components/RokadPannaView';
 import { FastBillingView } from './components/FastBillingView';
@@ -41,6 +45,11 @@ import { InventoryView } from './components/InventoryView';
 import { ReportsView } from './components/ReportsView';
 import { ErpToolsView } from './components/ErpToolsView';
 import { SyncSettingsView } from './components/SyncSettingsView';
+import { BahiPrintModal, type BahiPrintFormat } from './components/BahiPrintModal';
+import { CommandPaletteModal } from './components/CommandPaletteModal';
+import { DataHealthDrawer } from './components/DataHealthDrawer';
+import { QuickPartyModal } from './components/InlineMasterModals';
+import { InvoicePrintModal } from './components/InvoicePrintModal';
 
 type ModuleId =
   | 'rokad'
@@ -84,10 +93,21 @@ export default function App() {
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  // PIN Switch Dialog
+  // PIN Switch Dialog & Global Power Overlays
   const [pinTargetUser, setPinTargetUser] = useState<UserRoleProfile | null>(null);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [showHealthDrawer, setShowHealthDrawer] = useState(false);
+  const [showGlobalQuickParty, setShowGlobalQuickParty] = useState(false);
+  const [bahiPrintConfig, setBahiPrintConfig] = useState<{
+    format: BahiPrintFormat;
+    date: string;
+  } | null>(null);
+  const [palettePrintInvoice, setPalettePrintInvoice] = useState<Invoice | null>(null);
+  const [rokadSubTabOverride, setRokadSubTabOverride] = useState<
+    'rokad' | 'holayti' | 'uchanti' | 'month_daybook' | undefined
+  >(undefined);
 
   useEffect(() => {
     initializeSystemDefaults()
@@ -106,6 +126,7 @@ export default function App() {
   const invoices = useLiveQuery(() => db.invoices.toArray(), [dbReady]) ?? [];
   const rokadEntries = useLiveQuery(() => db.rokad_entries.toArray(), [dbReady]) ?? [];
   const holaytiEntries = useLiveQuery(() => db.holayti_entries.toArray(), [dbReady]) ?? [];
+  const uchantiEntries = useLiveQuery(() => db.uchanti_entries.toArray(), [dbReady]) ?? [];
   const stockTransfers = useLiveQuery(() => db.stock_transfers.toArray(), [dbReady]) ?? [];
   const bomRecipes = useLiveQuery(() => db.bom_recipes.toArray(), [dbReady]) ?? [];
   const productionRuns = useLiveQuery(() => db.production_runs.toArray(), [dbReady]) ?? [];
@@ -164,6 +185,36 @@ export default function App() {
     [syncEvents]
   );
 
+  // Live Audit & Smart Mistake Finder diagnostics for Health Drawer badge
+  const diagnosticIssues = useMemo(() => {
+    if (!settings) return [];
+    const openUchanti = uchantiEntries.filter((u) => !u.is_deleted && u.status === 'open');
+    return runSmartMistakeFinder(
+      settings,
+      parties,
+      items,
+      invoices,
+      rokadEntries,
+      partyBalances,
+      trialBalance.isBalanced,
+      {
+        closingCashToday: liveCashInHand,
+        openUchantiCount: openUchanti.length,
+        openUchantiTotal: openUchanti.reduce((s, u) => s + u.amountGiven, 0),
+      }
+    );
+  }, [
+    settings,
+    parties,
+    items,
+    invoices,
+    rokadEntries,
+    uchantiEntries,
+    partyBalances,
+    trialBalance.isBalanced,
+    liveCashInHand,
+  ]);
+
   const openAndFocusTab = (id: ModuleId) => {
     setOpenTabs((prev) => (prev.includes(id) ? prev : [...prev, id]));
     setActiveTab(id);
@@ -183,9 +234,28 @@ export default function App() {
     }
   };
 
-  // Global Shop-Counter Keyboard Shortcuts (F2 Sale, F3 Purchase, F4 Rokad, F5 Parties)
+  // Global Shop-Counter Keyboard Shortcuts (F2 Sale, F3 Purchase, F4 Rokad, F5 Parties, Ctrl+K Palette, Alt+C Naya Khata, Esc)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowCommandPalette((v) => !v);
+        return;
+      }
+      if (e.altKey && e.key.toLowerCase() === 'c' && !e.defaultPrevented) {
+        e.preventDefault();
+        setShowGlobalQuickParty(true);
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (showCommandPalette) setShowCommandPalette(false);
+        else if (showHealthDrawer) setShowHealthDrawer(false);
+        else if (bahiPrintConfig) setBahiPrintConfig(null);
+        else if (palettePrintInvoice) setPalettePrintInvoice(null);
+        else if (showGlobalQuickParty) setShowGlobalQuickParty(false);
+        else if (pinTargetUser) setPinTargetUser(null);
+        return;
+      }
       if (e.key === 'F2') {
         e.preventDefault();
         openAndFocusTab('sale');
@@ -202,7 +272,14 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [
+    showCommandPalette,
+    showHealthDrawer,
+    bahiPrintConfig,
+    palettePrintInvoice,
+    showGlobalQuickParty,
+    pinTargetUser,
+  ]);
 
   // Auto-Backup on Exit (writes lightweight snapshot timestamp + envelopes to localStorage without blocking unload)
   useEffect(() => {
@@ -290,8 +367,13 @@ export default function App() {
             parties={parties}
             rokadEntries={rokadEntries}
             holaytiEntries={holaytiEntries}
+            uchantiEntries={uchantiEntries}
             invoices={invoices}
             partyBalances={partyBalances}
+            initialSubTab={rokadSubTabOverride}
+            onOpenBahiPrint={(format = 'rokad_panna', dt = todayISO()) =>
+              setBahiPrintConfig({ format, date: dt })
+            }
           />
         );
       case 'sale':
@@ -361,6 +443,9 @@ export default function App() {
             rokadEntries={rokadEntries}
             tdsEntries={tdsEntries}
             journals={journals}
+            onOpenBahiPrint={(format = 'rokad_panna') =>
+              setBahiPrintConfig({ format, date: todayISO() })
+            }
           />
         );
       case 'tools':
@@ -473,8 +558,53 @@ export default function App() {
           ))}
         </div>
 
-        {/* Right: Live Cash-in-Hand Ticker, Mahajani/Western, EN/हिं, Role, Sync */}
+        {/* Right: Ctrl+K Search, Print Bahi, Health Audit, Live Cash, Mahajani/Western, EN/हिं, Sync */}
         <div className="flex items-center gap-1.5 shrink-0">
+          {/* Global Command Palette (Ctrl+K) */}
+          <button
+            type="button"
+            onClick={() => setShowCommandPalette(true)}
+            title="Global Search & Command Palette (Ctrl+K)"
+            aria-label="Open Command Palette (Ctrl+K)"
+            className="h-[28px] px-2 rounded bg-slate-800 border border-slate-700 hover:bg-slate-700 text-[11px] font-medium flex items-center gap-1.5 text-slate-200"
+          >
+            <Search className="w-3.5 h-3.5 text-amber-400" />
+            <span className="hidden xl:inline">Search</span>
+            <kbd className="font-mono text-[10px] px-1 rounded bg-slate-900 border border-slate-700 text-slate-300">
+              Ctrl+K
+            </kbd>
+          </button>
+
+          {/* Traditional Bahi Print Engine */}
+          <button
+            type="button"
+            onClick={() => setBahiPrintConfig({ format: 'rokad_panna', date: todayISO() })}
+            title="Print Traditional Bahi (Rokad Panna, Jama Bahi, Nakal Bahi, Day Book)"
+            aria-label="Print Traditional Bahi"
+            className="hidden sm:flex h-[28px] px-2 rounded bg-slate-800 border border-slate-700 hover:bg-slate-700 text-[11px] font-semibold items-center gap-1 text-slate-200"
+          >
+            <Printer className="w-3.5 h-3.5 text-slate-300" />
+            <span className="hidden xl:inline">Bahi</span>
+          </button>
+
+          {/* Data Health & Audit Drawer */}
+          <button
+            type="button"
+            onClick={() => setShowHealthDrawer(true)}
+            title="Data Health & Recompile — Smart Mistake Finder"
+            aria-label="Open Data Health Drawer"
+            className={`hidden md:flex h-[28px] px-2 rounded border text-[11px] font-semibold items-center gap-1 ${
+              diagnosticIssues.some((i) => i.severity === 'high')
+                ? 'bg-red-950/90 border-red-700 text-red-200 hover:bg-red-900'
+                : diagnosticIssues.length > 0
+                  ? 'bg-amber-950/80 border-amber-700 text-amber-200 hover:bg-amber-900'
+                  : 'bg-slate-800 border-slate-700 text-emerald-300 hover:bg-slate-700'
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span className="font-mono">{diagnosticIssues.length}</span>
+          </button>
+
           {/* Live Cash Ticker */}
           <button
             onClick={() => openAndFocusTab('rokad')}
@@ -785,6 +915,76 @@ export default function App() {
             </div>
           </form>
         </div>
+      )}
+
+      {/* GLOBAL COMMAND PALETTE (Ctrl+K) */}
+      {showCommandPalette && (
+        <CommandPaletteModal
+          lang={lang}
+          parties={parties}
+          partyBalances={partyBalances}
+          items={items}
+          invoices={invoices}
+          rokadEntries={rokadEntries}
+          uchantiEntries={uchantiEntries}
+          onClose={() => setShowCommandPalette(false)}
+          onNavigate={(tab) => openAndFocusTab(tab as ModuleId)}
+          onOpenQuickParty={() => setShowGlobalQuickParty(true)}
+          onOpenBahiPrint={(format) => setBahiPrintConfig({ format, date: todayISO() })}
+          onOpenHealthDrawer={() => setShowHealthDrawer(true)}
+          onOpenInvoicePrint={(inv) => setPalettePrintInvoice(inv)}
+        />
+      )}
+
+      {/* TRADITIONAL BAHI PRINT ENGINE MODAL */}
+      {bahiPrintConfig && (
+        <BahiPrintModal
+          lang={lang}
+          notation={notation}
+          settings={settings}
+          rokadEntries={rokadEntries}
+          invoices={invoices}
+          journals={journals}
+          initialFormat={bahiPrintConfig.format}
+          initialDate={bahiPrintConfig.date}
+          onClose={() => setBahiPrintConfig(null)}
+        />
+      )}
+
+      {/* DATA HEALTH & RECOMPILE AUDIT DRAWER */}
+      {showHealthDrawer && (
+        <DataHealthDrawer
+          lang={lang}
+          issues={diagnosticIssues}
+          trialBalanceBalanced={trialBalance.isBalanced}
+          items={items}
+          rokadEntries={rokadEntries}
+          onClose={() => setShowHealthDrawer(false)}
+          onJumpToUchanti={() => {
+            setRokadSubTabOverride('uchanti');
+            openAndFocusTab('rokad');
+          }}
+        />
+      )}
+
+      {/* GLOBAL INLINE NAYA KHATA (Alt+C) */}
+      {showGlobalQuickParty && (
+        <QuickPartyModal
+          lang={lang}
+          defaultStateCode={settings.stateCode}
+          onClose={() => setShowGlobalQuickParty(false)}
+          onCreated={() => {}}
+        />
+      )}
+
+      {/* INVOICE PRINT PREVIEW TRIGGERED FROM COMMAND PALETTE */}
+      {palettePrintInvoice && (
+        <InvoicePrintModal
+          invoice={palettePrintInvoice}
+          settings={settings}
+          defaultLang={lang}
+          onClose={() => setPalettePrintInvoice(null)}
+        />
       )}
     </div>
   );

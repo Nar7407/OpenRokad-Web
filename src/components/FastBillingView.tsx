@@ -1,8 +1,10 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
   FileJson,
+  MessageCircle,
+  PackagePlus,
   Paperclip,
   Plus,
   Printer,
@@ -11,6 +13,7 @@ import {
   Trash2,
   Truck,
   Upload,
+  UserPlus,
 } from 'lucide-react';
 import type {
   CompanySettings,
@@ -46,6 +49,12 @@ import {
 } from '../i18n/translations';
 import { InvoicePrintModal } from './InvoicePrintModal';
 import { ScanAttachModal } from './ScanAttachModal';
+import { QuickItemModal, QuickPartyModal } from './InlineMasterModals';
+import {
+  buildUpiPaymentUri,
+  buildWhatsAppShareUrl,
+  handleCounterKeyboardNav,
+} from '../utils/keyboardNav';
 
 interface FastBillingViewProps {
   lang: Language;
@@ -95,10 +104,11 @@ export const FastBillingView: React.FC<FastBillingViewProps> = ({
   const defaultGodownId =
     activeGodowns.find((g) => g.isDefault)?.id ?? activeGodowns[0]?.id ?? 'gdw_main';
 
+  const formContainerRef = useRef<HTMLDivElement>(null);
   const [docType, setDocType] = useState<InvoiceType>(initialType);
   const [date, setDate] = useState<string>(todayISO());
   const [partyId, setPartyId] = useState<string>(activeParties[1]?.id ?? activeParties[0]?.id ?? '');
-  const [priceTier, setPriceTier] = useState<'wholesale' | 'retail'>('wholesale');
+  const [priceTier, setPriceTier] = useState<'wholesale' | 'semi_wholesale' | 'retail' | 'mrp'>('wholesale');
   const [paymentMode, setPaymentMode] = useState<'credit' | 'cash' | 'upi' | 'bank'>('credit');
   const [isRcm, setIsRcm] = useState<boolean>(false);
   const [vehicleNo, setVehicleNo] = useState<string>('');
@@ -107,6 +117,9 @@ export const FastBillingView: React.FC<FastBillingViewProps> = ({
   const [notes, setNotes] = useState<string>('');
   const [attachments, setAttachments] = useState<VoucherAttachment[]>([]);
   const [showScanModal, setShowScanModal] = useState(false);
+  const [showQuickParty, setShowQuickParty] = useState(false);
+  const [quickItemRowId, setQuickItemRowId] = useState<string | null>(null);
+  const [activeRowLineId, setActiveRowLineId] = useState<string>('');
   const [convertedFromChallanId, setConvertedFromChallanId] = useState<string | undefined>(undefined);
   const [activeItemContextId, setActiveItemContextId] = useState<string>(billableItems[0]?.id ?? '');
   const [saveMessage, setSaveMessage] = useState<string>('');
@@ -160,21 +173,47 @@ export const FastBillingView: React.FC<FastBillingViewProps> = ({
     selectedParty && selectedParty.stateCode && selectedParty.stateCode !== settings.stateCode
   );
 
+  function resolveTierRate(
+    chosen: InventoryItem | undefined,
+    tier: 'wholesale' | 'semi_wholesale' | 'retail' | 'mrp'
+  ): { rate: number; discountExpr?: string; isSpecial: boolean } {
+    if (!chosen) return { rate: 0, isSpecial: false };
+    const special = selectedParty?.specialRates?.find((r) => r.itemId === chosen.id);
+    if (special) {
+      return { rate: special.rate, discountExpr: special.discountExpr, isSpecial: true };
+    }
+    if (docType === 'purchase') return { rate: chosen.costPrice ?? 0, isSpecial: false };
+    if (tier === 'mrp') return { rate: chosen.mrp || chosen.retailRate || 0, isSpecial: false };
+    if (tier === 'retail') return { rate: chosen.retailRate || chosen.wholesaleRate || 0, isSpecial: false };
+    if (tier === 'semi_wholesale') {
+      return {
+        rate: chosen.semiWholesaleRate ?? chosen.wholesaleRate ?? chosen.retailRate ?? 0,
+        isSpecial: false,
+      };
+    }
+    return { rate: chosen.wholesaleRate ?? 0, isSpecial: false };
+  }
+
+  function handleChangePriceTier(nextTier: 'wholesale' | 'semi_wholesale' | 'retail' | 'mrp') {
+    setPriceTier(nextTier);
+    setRows((prev) =>
+      prev.map((r) => {
+        const item = itemMap.get(r.itemId);
+        if (!item) return r;
+        const resolved = resolveTierRate(item, nextTier);
+        return { ...r, rate: resolved.rate };
+      })
+    );
+  }
+
   function createDefaultRow(item?: InventoryItem): DraftRow {
     const chosen = item ?? billableItems[0];
-    const special = selectedParty?.specialRates?.find((r) => r.itemId === chosen?.id);
+    const resolved = resolveTierRate(chosen, priceTier);
     const defaultUnit: 'primary' | 'secondary' | 'quintal' = chosen?.talpatiMode
       ? 'secondary'
       : chosen?.quintalMode
         ? 'quintal'
         : 'primary';
-    const defaultRate =
-      special?.rate ??
-      (docType === 'purchase'
-        ? chosen?.costPrice ?? 0
-        : priceTier === 'retail'
-          ? chosen?.retailRate ?? 0
-          : chosen?.wholesaleRate ?? 0);
 
     return {
       lineId: generateId('ln'),
@@ -186,9 +225,9 @@ export const FastBillingView: React.FC<FastBillingViewProps> = ({
       unitUsed: defaultUnit,
       packetCount: chosen?.quintalMode ? 1 : 0,
       weightKg: chosen?.quintalMode ? 100 : 0,
-      rate: defaultRate,
+      rate: resolved.rate,
       taxMode: 'exclusive',
-      discountExpr: selectedParty?.defaultDiscountExpr ?? '',
+      discountExpr: resolved.discountExpr ?? selectedParty?.defaultDiscountExpr ?? '',
     };
   }
 
@@ -300,19 +339,14 @@ export const FastBillingView: React.FC<FastBillingViewProps> = ({
           const item = itemMap.get(patch.itemId);
           if (item) {
             setActiveItemContextId(item.id);
-            const special = selectedParty?.specialRates?.find((sr) => sr.itemId === item.id);
+            const resolved = resolveTierRate(item, priceTier);
             next.unitUsed = item.talpatiMode
               ? 'secondary'
               : item.quintalMode
                 ? 'quintal'
                 : 'primary';
-            next.rate =
-              special?.rate ??
-              (docType === 'purchase'
-                ? item.costPrice
-                : priceTier === 'retail'
-                  ? item.retailRate
-                  : item.wholesaleRate);
+            next.rate = resolved.rate;
+            if (resolved.discountExpr) next.discountExpr = resolved.discountExpr;
             next.variantLabel = item.variants?.[0]?.label ?? '';
             if (item.quintalMode) {
               next.packetCount = 2;
@@ -511,7 +545,18 @@ export const FastBillingView: React.FC<FastBillingViewProps> = ({
   );
 
   return (
-    <div className="space-y-2.5">
+    <div
+      ref={formContainerRef}
+      onKeyDown={(e) => {
+        if (e.altKey && e.key.toLowerCase() === 'c') {
+          e.preventDefault();
+          setShowQuickParty(true);
+          return;
+        }
+        handleCounterKeyboardNav(e, formContainerRef.current);
+      }}
+      className="space-y-2.5"
+    >
       {/* Header Strip: Bill Type, Bill No, Date, Party (with live Due & Credit Limit), Place of Supply */}
       <div className="bg-white border border-[#CBD5E1] rounded p-3 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200">
@@ -541,21 +586,26 @@ export const FastBillingView: React.FC<FastBillingViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <div className="inline-flex border border-[#CBD5E1] rounded overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setPriceTier('wholesale')}
-                className={`h-[28px] px-2 font-medium ${priceTier === 'wholesale' ? 'bg-[#0F172A] text-white' : 'bg-white text-slate-600'}`}
-              >
-                Wholesale
-              </button>
-              <button
-                type="button"
-                onClick={() => setPriceTier('retail')}
-                className={`h-[28px] px-2 font-medium ${priceTier === 'retail' ? 'bg-[#0F172A] text-white' : 'bg-white text-slate-600'}`}
-              >
-                Retail
-              </button>
+            <div className="inline-flex border border-[#CBD5E1] rounded overflow-hidden" aria-label="Multi-Rate Tier Matrix">
+              {(
+                [
+                  ['wholesale', 'Wholesale'],
+                  ['semi_wholesale', 'Semi-Whsl'],
+                  ['retail', 'Retail'],
+                  ['mrp', 'MRP'],
+                ] as const
+              ).map(([tierKey, tierLbl]) => (
+                <button
+                  key={tierKey}
+                  type="button"
+                  onClick={() => handleChangePriceTier(tierKey)}
+                  className={`h-[28px] px-2 font-medium border-r last:border-r-0 border-[#CBD5E1] ${
+                    priceTier === tierKey ? 'bg-[#0F172A] text-white' : 'bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {tierLbl}
+                </button>
+              ))}
             </div>
 
             {docType === 'purchase' && (
@@ -602,9 +652,19 @@ export const FastBillingView: React.FC<FastBillingViewProps> = ({
         {/* Core Header Inputs (34px dense) */}
         <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-end">
           <div className="md:col-span-4">
-            <label htmlFor="bill-party" className="block text-[11px] font-semibold text-slate-600 mb-0.5">
-              Party Name
-            </label>
+            <div className="flex items-center justify-between mb-0.5">
+              <label htmlFor="bill-party" className="block text-[11px] font-semibold text-slate-600">
+                Party Name
+              </label>
+              <button
+                type="button"
+                onClick={() => setShowQuickParty(true)}
+                className="text-[10.5px] font-semibold text-[#047857] hover:underline inline-flex items-center gap-0.5"
+              >
+                <UserPlus className="w-3 h-3" />
+                + New (Alt+C)
+              </button>
+            </div>
             <select
               id="bill-party"
               value={partyId}
@@ -612,7 +672,7 @@ export const FastBillingView: React.FC<FastBillingViewProps> = ({
               className="w-full h-[34px] px-2 text-xs bg-white border border-[#CBD5E1] rounded"
             >
               {activeParties.filter((p) => p.role !== 'expense_ledger').length === 0 ? (
-                <option value="">-- No parties yet (Add in Parties · F5) --</option>
+                <option value="">-- Click + New (Alt+C) to create Naya Khata --</option>
               ) : (
                 activeParties
                   .filter((p) => p.role !== 'expense_ledger')
@@ -759,7 +819,10 @@ export const FastBillingView: React.FC<FastBillingViewProps> = ({
                 return (
                   <tr
                     key={row.lineId}
-                    onFocus={() => setActiveItemContextId(row.itemId)}
+                    onFocus={() => {
+                      setActiveItemContextId(row.itemId);
+                      setActiveRowLineId(row.lineId);
+                    }}
                     className={row.isReturn ? 'bg-amber-50/50' : 'hover:bg-slate-50/60'}
                   >
                     <td className="px-1.5 text-center font-mono text-slate-500 border-r border-[#CBD5E1] align-top pt-2.5">
@@ -767,18 +830,33 @@ export const FastBillingView: React.FC<FastBillingViewProps> = ({
                     </td>
 
                     <td className="p-1 border-r border-[#CBD5E1] align-top space-y-1">
-                      <select
-                        aria-label={`Row ${idx + 1} Item`}
-                        value={row.itemId}
-                        onChange={(e) => updateRow(row.lineId, { itemId: e.target.value })}
-                        className="w-full h-[34px] px-1.5 text-xs font-medium bg-white border border-[#CBD5E1] rounded"
-                      >
-                        {billableItems.map((it) => (
-                          <option key={it.id} value={it.id}>
-                            {lang === 'hi' ? it.nameHi : it.name} [{it.barcode}]
-                          </option>
-                        ))}
-                      </select>
+                      <div className="flex items-center gap-1">
+                        <select
+                          aria-label={`Row ${idx + 1} Item`}
+                          value={row.itemId}
+                          onChange={(e) => updateRow(row.lineId, { itemId: e.target.value })}
+                          className="flex-1 min-w-0 h-[34px] px-1.5 text-xs font-medium bg-white border border-[#CBD5E1] rounded"
+                        >
+                          {billableItems.length === 0 ? (
+                            <option value="">-- Click + Item --</option>
+                          ) : (
+                            billableItems.map((it) => (
+                              <option key={it.id} value={it.id}>
+                                {lang === 'hi' ? it.nameHi : it.name} {it.barcode ? `[${it.barcode}]` : ''}
+                              </option>
+                            ))
+                          )}
+                        </select>
+                        <button
+                          type="button"
+                          title="Create Naya Maal inline"
+                          aria-label={`New Item for Row ${idx + 1}`}
+                          onClick={() => setQuickItemRowId(row.lineId)}
+                          className="h-[34px] px-1.5 shrink-0 border border-[#CBD5E1] rounded bg-white hover:bg-amber-50 text-slate-700"
+                        >
+                          <PackagePlus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                       <div className="flex items-center justify-between gap-1">
                         <select
                           aria-label={`Row ${idx + 1} Godown`}
@@ -965,6 +1043,14 @@ export const FastBillingView: React.FC<FastBillingViewProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => setQuickItemRowId('__append__')}
+              className="h-[30px] inline-flex items-center gap-1 px-2.5 text-xs font-semibold text-[#047857] bg-[#ECFDF5] border border-emerald-300 rounded hover:bg-emerald-100"
+            >
+              <PackagePlus className="w-3.5 h-3.5" />
+              + Naya Maal
+            </button>
+            <button
+              type="button"
               onClick={() => setShowScanModal(true)}
               className="h-[30px] inline-flex items-center gap-1 px-2.5 text-xs font-medium text-slate-700 bg-white border border-[#CBD5E1] rounded hover:bg-slate-100"
             >
@@ -1007,23 +1093,54 @@ export const FastBillingView: React.FC<FastBillingViewProps> = ({
             </div>
 
             <div className="text-xs">
-              <div className="text-[11px] font-semibold text-slate-500 mb-1">
-                Last 3 Rates Sold / Purchased ({selectedParty?.name})
+              <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 mb-1">
+                <span>
+                  Last 3 Deals — Date · Qty · Rate · Disc ({selectedParty?.name ?? 'Select Party'})
+                </span>
+                {focusedItem && (
+                  <span className="font-mono text-[10.5px] text-slate-600">
+                    W:{formatINR(focusedItem.wholesaleRate, false)} · SW:
+                    {formatINR(focusedItem.semiWholesaleRate ?? focusedItem.wholesaleRate, false)} · R:
+                    {formatINR(focusedItem.retailRate, false)} · MRP:{formatINR(focusedItem.mrp, false)}
+                  </span>
+                )}
               </div>
               {recentRates.length === 0 ? (
-                <div className="text-slate-400">No prior rate history for this item yet.</div>
+                <div className="text-slate-400">
+                  No prior deals for this item yet. Special party rates &amp; 4-tier rates auto-fill above.
+                </div>
               ) : (
                 <div className="divide-y divide-slate-100 border border-slate-200 rounded">
                   {recentRates.slice(0, 3).map((r, i) => (
-                    <div key={`${r.invoiceNo}-${i}`} className="px-2.5 py-1 flex items-center justify-between font-mono text-[11px]">
-                      <span className="font-sans text-slate-700">
-                        {r.partyName} {r.sameParty ? '(This Party)' : ''}
+                    <button
+                      key={`${r.invoiceNo}-${i}`}
+                      type="button"
+                      title="Click to apply this deal's rate & discount to active row"
+                      onClick={() => {
+                        const targetRowId = activeRowLineId || rows[rows.length - 1]?.lineId;
+                        if (targetRowId) {
+                          updateRow(targetRowId, {
+                            rate: r.rate,
+                            discountExpr: r.discountExpr || '',
+                          });
+                        }
+                      }}
+                      className="w-full text-left px-2.5 py-1 flex items-center justify-between gap-2 hover:bg-amber-50 font-mono text-[11px]"
+                    >
+                      <span className="font-sans text-slate-700 truncate">
+                        {formatDisplayDate(r.date)} · {r.partyName}
+                        {r.sameParty ? (
+                          <strong className="ml-1 text-[#047857]">(Same Party)</strong>
+                        ) : null}
                       </span>
-                      <span className="text-slate-500">{formatDisplayDate(r.date)}</span>
-                      <span className="font-bold text-slate-900">
-                        {formatINR(r.rate)} / {r.unitLabel}
+                      <span className="text-slate-600 shrink-0">
+                        Qty {r.qty} {r.unitLabel}
                       </span>
-                    </div>
+                      <span className="font-bold text-slate-900 shrink-0">
+                        {formatINR(r.rate)}
+                        {r.discountExpr ? ` (${r.discountExpr}%)` : ''}
+                      </span>
+                    </button>
                   ))}
                 </div>
               )}
@@ -1271,6 +1388,29 @@ export const FastBillingView: React.FC<FastBillingViewProps> = ({
                       <Printer className="w-3 h-3" />
                       Print
                     </button>
+                    {(() => {
+                      const p = activeParties.find((x) => x.id === inv.partyId);
+                      const upi = settings.upiId
+                        ? buildUpiPaymentUri({
+                            upiId: settings.upiId,
+                            payeeName: settings.upiPayeeName || settings.firmName,
+                            amount: inv.grandTotal,
+                            note: `Bill ${inv.invoiceNo}`,
+                          })
+                        : '';
+                      const msg = `Namaste ${inv.partyName},\n${inv.type.toUpperCase()} #${inv.invoiceNo} (${formatDisplayDate(inv.date)})\nGrand Total: ${formatINR(inv.grandTotal)}${upi ? `\nPay via UPI: ${upi}` : ''}\n— ${settings.firmName}`;
+                      return (
+                        <a
+                          href={buildWhatsAppShareUrl(p?.whatsapp || p?.phone || '', msg)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-0.5 text-[#047857] hover:underline font-medium"
+                        >
+                          <MessageCircle className="w-3 h-3" />
+                          WA
+                        </a>
+                      );
+                    })()}
                     {activeUser.canDelete && (
                       <button
                         type="button"
@@ -1311,6 +1451,55 @@ export const FastBillingView: React.FC<FastBillingViewProps> = ({
           onAdd={(att) => setAttachments((prev) => [...prev, att])}
           onRemove={(id) => setAttachments((prev) => prev.filter((a) => a.id !== id))}
           onClose={() => setShowScanModal(false)}
+        />
+      )}
+
+      {showQuickParty && (
+        <QuickPartyModal
+          lang={lang}
+          defaultRole={docType === 'purchase' ? 'supplier' : 'customer'}
+          defaultStateCode={settings.stateCode}
+          onClose={() => setShowQuickParty(false)}
+          onCreated={(party) => {
+            setPartyId(party.id);
+            setSaveMessage(`Created Naya Khata "${party.name}" without losing current bill.`);
+          }}
+        />
+      )}
+
+      {quickItemRowId && (
+        <QuickItemModal
+          lang={lang}
+          godowns={activeGodowns}
+          onClose={() => setQuickItemRowId(null)}
+          onCreated={(item) => {
+            setActiveItemContextId(item.id);
+            if (quickItemRowId === '__append__' || rows.length === 0) {
+              setRows((prev) => [...prev, createDefaultRow(item)]);
+            } else {
+              setRows((prev) =>
+                prev.map((r) =>
+                  r.lineId === quickItemRowId
+                    ? {
+                        ...r,
+                        itemId: item.id,
+                        rate:
+                          docType === 'purchase'
+                            ? item.costPrice
+                            : priceTier === 'retail'
+                              ? item.retailRate
+                              : priceTier === 'semi_wholesale'
+                                ? item.semiWholesaleRate ?? item.wholesaleRate
+                                : priceTier === 'mrp'
+                                  ? item.mrp
+                                  : item.wholesaleRate,
+                      }
+                    : r
+                )
+              );
+            }
+            setSaveMessage(`Created Naya Maal "${item.name}" and added to bill.`);
+          }}
         />
       )}
     </div>

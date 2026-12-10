@@ -909,21 +909,25 @@ export function reconcileGstr2b(
 /**
  * Returns the last 3-5 historical rates billed/purchased for a given item (optionally prioritizing a specific party).
  */
+export interface RecentItemDeal {
+  date: string;
+  invoiceNo: string;
+  partyName: string;
+  qty: number;
+  unitLabel: string;
+  rate: number;
+  discountExpr: string;
+  sameParty: boolean;
+}
+
 export function getRecentItemRates(
   itemId: string,
   partyId: string,
   invoiceType: 'sale' | 'purchase' | 'estimate' | 'challan',
   invoices: Invoice[]
-): Array<{ date: string; invoiceNo: string; partyName: string; rate: number; unitLabel: string; sameParty: boolean }> {
+): RecentItemDeal[] {
   const targetType = invoiceType === 'purchase' ? 'purchase' : 'sale';
-  const results: Array<{
-    date: string;
-    invoiceNo: string;
-    partyName: string;
-    rate: number;
-    unitLabel: string;
-    sameParty: boolean;
-  }> = [];
+  const results: RecentItemDeal[] = [];
 
   const sorted = [...invoices]
     .filter((i) => !i.is_deleted && i.type === targetType)
@@ -936,15 +940,17 @@ export function getRecentItemRates(
           date: inv.date,
           invoiceNo: inv.invoiceNo,
           partyName: inv.partyName,
-          rate: line.rate,
+          qty: line.netQty,
           unitLabel: line.unitLabel,
+          rate: line.rate,
+          discountExpr: line.discountExpr || '',
           sameParty: inv.partyId === partyId,
         });
       }
     }
   }
 
-  // Sort same-party rates first, then newest
+  // Sort same-party deals first, then newest
   return results
     .sort((a, b) => Number(b.sameParty) - Number(a.sameParty) || b.date.localeCompare(a.date))
     .slice(0, 5);

@@ -9,6 +9,7 @@ import {
   MessageCircle,
   Pencil,
   Plus,
+  Printer,
   Search,
   Sparkles,
   Trash2,
@@ -26,7 +27,11 @@ import type {
   RokadEntry,
   UserRoleProfile,
 } from '../types/models';
-import { computeFardiAging, computePartyLedger } from '../engine/accounting';
+import {
+  computeFardiAging,
+  computePartyLedger,
+  type FardiPartySummary,
+} from '../engine/accounting';
 import {
   simulatePartyInterest,
   validateAndLookupGstin,
@@ -44,6 +49,8 @@ import {
   INDIAN_STATES,
   todayISO,
 } from '../i18n/translations';
+import { PurjaPrintModal } from './PurjaPrintModal';
+import { buildUpiPaymentUri } from '../utils/keyboardNav';
 
 interface PartiesFardiViewProps {
   lang: Language;
@@ -71,6 +78,7 @@ export const PartiesFardiView: React.FC<PartiesFardiViewProps> = ({
   const [cityFilter, setCityFilter] = useState('ALL');
   const [areaFilter, setAreaFilter] = useState('ALL');
   const [selectedLedgerParty, setSelectedLedgerParty] = useState<Party | null>(null);
+  const [purjaRows, setPurjaRows] = useState<FardiPartySummary[] | null>(null);
   const [showAddParty, setShowAddParty] = useState(false);
   const [editingPartyId, setEditingPartyId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState('');
@@ -303,7 +311,15 @@ export const PartiesFardiView: React.FC<PartiesFardiViewProps> = ({
     if (alertTemplateType === 'receipt') {
       return `Namaste ${party.name}, thank you for your recent payment to ${settings.firmName}. Current balance: ${formatINR(pendingAmt)}.`;
     }
-    return `Namaste ${party.name}, your Takada pending balance with ${settings.firmName} is ${formatINR(pendingAmt)}. Please pay via UPI (${settings.upiId}) or cash.`;
+    const upi = settings.upiId
+      ? buildUpiPaymentUri({
+          upiId: settings.upiId,
+          payeeName: settings.upiPayeeName || settings.firmName,
+          amount: pendingAmt,
+          note: `Takada ${party.name}`,
+        })
+      : '';
+    return `Namaste ${party.name}, your Takada pending balance with ${settings.firmName} is ${formatINR(pendingAmt)}.${upi ? ` Pay via UPI: ${upi}` : ' Please pay via UPI or cash.'}`;
   }
 
   return (
@@ -411,6 +427,17 @@ export const PartiesFardiView: React.FC<PartiesFardiViewProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              const list = filteredFardi.filter((r) => r.netPending > 0);
+              setPurjaRows(list);
+            }}
+            className="h-[30px] inline-flex items-center gap-1 px-2.5 text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-300 rounded hover:bg-amber-100 whitespace-nowrap"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            Purja-by-Purja Slips
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -535,6 +562,14 @@ export const PartiesFardiView: React.FC<PartiesFardiViewProps> = ({
                       )}
                       {row.netPending > 0 && (
                         <>
+                          <button
+                            type="button"
+                            onClick={() => setPurjaRows([row])}
+                            className="h-[26px] inline-flex items-center gap-1 px-2 border border-amber-300 bg-amber-50 text-amber-900 rounded font-semibold hover:bg-amber-100"
+                          >
+                            <Printer className="w-3 h-3" />
+                            Purja
+                          </button>
                           <button
                             type="button"
                             onClick={() => void handleClearPartyAccount(row.party, row.netPending)}
@@ -1030,6 +1065,18 @@ export const PartiesFardiView: React.FC<PartiesFardiViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Purja-by-Purja Pocket Collection Slips Modal */}
+      {purjaRows && (
+        <PurjaPrintModal
+          lang={lang}
+          settings={settings}
+          rows={purjaRows}
+          invoices={invoices}
+          rokadEntries={rokadEntries}
+          onClose={() => setPurjaRows(null)}
+        />
       )}
     </div>
   );

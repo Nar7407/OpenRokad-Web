@@ -81,6 +81,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [secondaryUnit, setSecondaryUnit] = useState('PCS');
   const [conversionFactor, setConversionFactor] = useState('1');
   const [wholesaleRate, setWholesaleRate] = useState('');
+  const [semiWholesaleRate, setSemiWholesaleRate] = useState('');
   const [retailRate, setRetailRate] = useState('');
   const [costPrice, setCostPrice] = useState('');
   const [gstPercent, setGstPercent] = useState('18');
@@ -199,6 +200,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       conversionFactor: Math.max(1, Number(conversionFactor) || 1),
       mrp: Number(retailRate) * 1.1,
       wholesaleRate: Number(wholesaleRate) || 0,
+      semiWholesaleRate: Number(semiWholesaleRate) || Number(wholesaleRate) || 0,
       retailRate: Number(retailRate) || 0,
       costPrice: Number(costPrice) || 0,
       marginPercent: 10,
@@ -367,7 +369,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   <th className="px-3 border-r border-slate-700">Item Name / Barcode / HSN</th>
                   <th className="px-2 border-r border-slate-700">Group · Account Head</th>
                   <th className="px-2 border-r border-slate-700">Units</th>
-                  <th className="px-2 text-right border-r border-slate-700">Wholesale / Retail</th>
+                  <th className="px-2 text-right border-r border-slate-700">Whsl / Semi / Retail</th>
                   <th className="px-2 text-right border-r border-slate-700">GST %</th>
                   <th className="px-2 text-right border-r border-slate-700">Stock Qty</th>
                   <th className="px-2 text-right border-r border-slate-700">FIFO Value</th>
@@ -402,7 +404,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         1 {it.primaryUnit} = {it.conversionFactor} {it.secondaryUnit}
                       </td>
                       <td className="px-2 text-right font-mono tabular-nums border-r border-slate-200">
-                        {formatINR(it.wholesaleRate, false)} / {formatINR(it.retailRate, false)}
+                        {formatINR(it.wholesaleRate, false)} /{' '}
+                        {formatINR(it.semiWholesaleRate ?? it.wholesaleRate, false)} /{' '}
+                        {formatINR(it.retailRate, false)}
                       </td>
                       <td className="px-2 text-right font-mono tabular-nums border-r border-slate-200">
                         {it.gstPercent}%{it.cessPercent > 0 ? `+${it.cessPercent}%` : ''}
@@ -678,7 +682,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 <div><label className="block text-[10px] text-slate-600">Sec Unit</label><input value={secondaryUnit} onChange={(e) => setSecondaryUnit(e.target.value)} className="w-full h-[34px] px-1.5 border border-[#CBD5E1] rounded" /></div>
                 <div><label className="block text-[10px] text-slate-600">Factor</label><input type="number" value={conversionFactor} onChange={(e) => setConversionFactor(e.target.value)} className="w-full h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" /></div>
               </div>
-              <div><label className="block text-[11px] text-slate-600">Wholesale / Retail ₹</label><div className="grid grid-cols-2 gap-1"><input type="number" value={wholesaleRate} onChange={(e) => setWholesaleRate(e.target.value)} className="h-[34px] px-2 font-mono border border-[#CBD5E1] rounded" /><input type="number" value={retailRate} onChange={(e) => setRetailRate(e.target.value)} className="h-[34px] px-2 font-mono border border-[#CBD5E1] rounded" /></div></div>
+              <div>
+                <label className="block text-[11px] text-slate-600">Whsl / Semi-Whsl / Retail ₹</label>
+                <div className="grid grid-cols-3 gap-1">
+                  <input type="number" placeholder="Whsl" value={wholesaleRate} onChange={(e) => setWholesaleRate(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" />
+                  <input type="number" placeholder="Semi" value={semiWholesaleRate} onChange={(e) => setSemiWholesaleRate(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" />
+                  <input type="number" placeholder="Retail" value={retailRate} onChange={(e) => setRetailRate(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" />
+                </div>
+              </div>
               <div><label className="block text-[11px] text-slate-600">Cost ₹ / GST % / Open Qty</label><div className="grid grid-cols-3 gap-1"><input type="number" value={costPrice} onChange={(e) => setCostPrice(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" /><input type="number" value={gstPercent} onChange={(e) => setGstPercent(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" /><input type="number" value={openingQty} onChange={(e) => setOpeningQty(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" /></div></div>
               <div className="col-span-2 flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setShowItemModal(false)} className="h-[32px] px-3 border border-[#CBD5E1] rounded">Cancel</button>

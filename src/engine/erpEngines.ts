@@ -476,9 +476,18 @@ ${vouchersXml}
 export interface DiagnosticIssue {
   id: string;
   severity: 'high' | 'medium' | 'info';
-  category: 'Stock' | 'GST' | 'Cashbook' | 'Credit' | 'Integrity';
+  category: 'Stock' | 'GST' | 'Cashbook' | 'Credit' | 'Integrity' | 'Uchanti';
   title: string;
   detail: string;
+  fixType?:
+    | 'zero_negative_stock'
+    | 'set_item_hsn'
+    | 'merge_duplicate_parties'
+    | 'merge_duplicate_items'
+    | 'delete_duplicate_rokad'
+    | 'open_uchanti';
+  targetId?: string;
+  secondaryId?: string;
 }
 
 export function runSmartMistakeFinder(
@@ -488,7 +497,12 @@ export function runSmartMistakeFinder(
   invoices: Invoice[],
   rokadEntries: RokadEntry[],
   partyBalances: Record<string, number>,
-  trialBalanceBalanced: boolean
+  trialBalanceBalanced: boolean,
+  options?: {
+    closingCashToday?: number;
+    openUchantiCount?: number;
+    openUchantiTotal?: number;
+  }
 ): DiagnosticIssue[] {
   const issues: DiagnosticIssue[] = [];
 
@@ -502,8 +516,30 @@ export function runSmartMistakeFinder(
     });
   }
 
-  for (const it of items) {
-    if (it.is_deleted) continue;
+  if (options?.closingCashToday !== undefined && options.closingCashToday < 0) {
+    issues.push({
+      id: 'diag_neg_cash',
+      severity: 'high',
+      category: 'Cashbook',
+      title: `Negative Cash-in-Hand (₹${options.closingCashToday.toFixed(2)})`,
+      detail: 'Cash payments exceed opening cash + cash receipts. Check missing Jama entries or opening cash balance.',
+    });
+  }
+
+  if (options?.openUchantiCount && options.openUchantiCount > 0) {
+    issues.push({
+      id: 'diag_open_uchanti',
+      severity: 'info',
+      category: 'Uchanti',
+      title: `${options.openUchantiCount} Unsettled Uchanti Advance(s) (₹${(options.openUchantiTotal ?? 0).toFixed(2)})`,
+      detail: 'Temporary cash advances given to staff/drivers are still open. Settle them into Cash Return, Expense, or Party.',
+      fixType: 'open_uchanti',
+    });
+  }
+
+  const activeItems = items.filter((i) => !i.is_deleted);
+  const itemNameMap = new Map<string, InventoryItem>();
+  for (const it of activeItems) {
     const total = Object.values(it.godownStock).reduce((s, q) => s + q, 0);
     if (total < 0) {
       issues.push({
@@ -511,7 +547,9 @@ export function runSmartMistakeFinder(
         severity: 'high',
         category: 'Stock',
         title: `Negative Stock: ${it.name}`,
-        detail: `Current balance is ${total} ${it.secondaryUnit}. Check missing purchase bills or wrong unit conversions.`,
+        detail: `Current balance is ${total} ${it.secondaryUnit}. Check missing purchase bills or zero-adjust stock.`,
+        fixType: 'zero_negative_stock',
+        targetId: it.id,
       });
     }
     if (!it.hsnCode || it.hsnCode.trim().length < 4) {
@@ -521,12 +559,31 @@ export function runSmartMistakeFinder(
         category: 'GST',
         title: `Missing / Short HSN Code: ${it.name}`,
         detail: 'Add a valid 4–8 digit HSN code for compliant GSTR-1 & E-Way Bill filing.',
+        fixType: 'set_item_hsn',
+        targetId: it.id,
       });
+    }
+    const norm = it.name.trim().toLowerCase();
+    const prevItem = itemNameMap.get(norm);
+    if (prevItem) {
+      issues.push({
+        id: `diag_dup_item_${it.id}`,
+        severity: 'medium',
+        category: 'Stock',
+        title: `Duplicate Item Name: ${it.name}`,
+        detail: 'Two inventory items share the exact same name. Merge them to keep stock accurate.',
+        fixType: 'merge_duplicate_items',
+        targetId: it.id,
+        secondaryId: prevItem.id,
+      });
+    } else {
+      itemNameMap.set(norm, it);
     }
   }
 
-  for (const p of parties) {
-    if (p.is_deleted) continue;
+  const activeParties = parties.filter((p) => !p.is_deleted);
+  const partyNameMap = new Map<string, Party>();
+  for (const p of activeParties) {
     if (p.gstin && !validateAndLookupGstin(p.gstin).valid) {
       issues.push({
         id: `diag_gstin_${p.id}`,
@@ -546,10 +603,36 @@ export function runSmartMistakeFinder(
         detail: `Current pending ₹${bal.toFixed(2)} exceeds limit ₹${p.creditLimitAmount.toFixed(2)}.`,
       });
     }
+    const norm = p.name.trim().toLowerCase();
+    const prevParty = partyNameMap.get(norm);
+    if (prevParty) {
+      issues.push({
+        id: `diag_dup_party_${p.id}`,
+        severity: 'medium',
+        category: 'Integrity',
+        title: `Duplicate Party Ledger: ${p.name}`,
+        detail: 'Two party ledgers have identical names. Merge them to consolidate bills and Rokad entries.',
+        fixType: 'merge_duplicate_parties',
+        targetId: p.id,
+        secondaryId: prevParty.id,
+      });
+    } else {
+      partyNameMap.set(norm, p);
+    }
   }
 
+  const activePartyIds = new Set(activeParties.map((p) => p.id));
   for (const inv of invoices) {
     if (inv.is_deleted) continue;
+    if (inv.partyId && !inv.partyId.startsWith('sys_') && !activePartyIds.has(inv.partyId)) {
+      issues.push({
+        id: `diag_unlinked_inv_${inv.id}`,
+        severity: 'medium',
+        category: 'Integrity',
+        title: `Unlinked Voucher Party: ${inv.invoiceNo}`,
+        detail: `Invoice "${inv.invoiceNo}" references a deleted or missing party (${inv.partyName}).`,
+      });
+    }
     if (inv.type === 'sale' && inv.grandTotal > 50000 && !inv.vehicleNo && inv.isInterState) {
       issues.push({
         id: `diag_ewb_${inv.id}`,
@@ -560,26 +643,31 @@ export function runSmartMistakeFinder(
       });
     }
     if (settings.freezeDate && inv.date <= settings.freezeDate) {
-      // Frozen records are protected — informative note only if modified after freeze
+      // Frozen records are protected
     }
   }
 
-  // Detect duplicate identical Rokad entries on same day (common typing mistake)
-  const seenRokad = new Map<string, number>();
+  // Detect duplicate identical Rokad entries on same day (common counter typing mistake)
+  const seenRokad = new Map<string, RokadEntry[]>();
   for (const r of rokadEntries) {
     if (r.is_deleted) continue;
     const key = `${r.date}|${r.side}|${r.partyId}|${r.cashAmount}`;
-    seenRokad.set(key, (seenRokad.get(key) ?? 0) + 1);
+    const arr = seenRokad.get(key) ?? [];
+    arr.push(r);
+    seenRokad.set(key, arr);
   }
-  for (const [key, count] of seenRokad.entries()) {
-    if (count > 1) {
+  for (const [key, list] of seenRokad.entries()) {
+    if (list.length > 1) {
       const [dt, side, , amt] = key.split('|');
+      const dup = list[list.length - 1];
       issues.push({
-        id: `diag_dup_${key}`,
+        id: `diag_dup_${dup.id}`,
         severity: 'medium',
         category: 'Cashbook',
         title: `Possible Duplicate Rokad Entry (${dt})`,
-        detail: `${count} identical ${side.toUpperCase()} entries of ₹${amt} recorded on the same day.`,
+        detail: `${list.length} identical ${side.toUpperCase()} entries of ₹${amt} for ${dup.partyName} on the same day.`,
+        fixType: 'delete_duplicate_rokad',
+        targetId: dup.id,
       });
     }
   }

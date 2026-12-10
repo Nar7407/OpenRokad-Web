@@ -1,12 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  HandCoins,
   Paperclip,
   Pencil,
   Plus,
+  Printer,
   Trash2,
+  UserPlus,
   X,
 } from 'lucide-react';
 import type {
@@ -17,6 +21,8 @@ import type {
   Language,
   Party,
   RokadEntry,
+  UchantiEntry,
+  UchantiSettlementMode,
   UserRoleProfile,
 } from '../types/models';
 import {
@@ -28,6 +34,8 @@ import {
   generateId,
   saveHolaytiEntry,
   saveRokadEntry,
+  saveUchantiEntry,
+  settleUchantiEntry,
   transferRokadDayEntries,
 } from '../db/database';
 import {
@@ -37,6 +45,8 @@ import {
   todayISO,
 } from '../i18n/translations';
 import { ScanAttachModal } from './ScanAttachModal';
+import { QuickPartyModal } from './InlineMasterModals';
+import type { BahiPrintFormat } from './BahiPrintModal';
 
 interface RokadPannaViewProps {
   lang: Language;
@@ -46,8 +56,11 @@ interface RokadPannaViewProps {
   parties: Party[];
   rokadEntries: RokadEntry[];
   holaytiEntries: HolaytiEntry[];
+  uchantiEntries: UchantiEntry[];
   invoices: Invoice[];
   partyBalances: Record<string, number>;
+  initialSubTab?: 'rokad' | 'holayti' | 'uchanti' | 'month_daybook';
+  onOpenBahiPrint?: (format?: BahiPrintFormat, date?: string) => void;
 }
 
 export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
@@ -58,13 +71,23 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
   parties,
   rokadEntries,
   holaytiEntries,
+  uchantiEntries,
   invoices,
   partyBalances,
+  initialSubTab,
+  onOpenBahiPrint,
 }) => {
-  const [subView, setSubView] = useState<'rokad' | 'holayti' | 'month_daybook'>('rokad');
+  const [subView, setSubView] = useState<'rokad' | 'holayti' | 'uchanti' | 'month_daybook'>(
+    initialSubTab ?? 'rokad'
+  );
   const [selectedDate, setSelectedDate] = useState<string>(todayISO());
   const [selectedMonth, setSelectedMonth] = useState<string>(todayISO().slice(0, 7));
   const [actionError, setActionError] = useState<string>('');
+  const [quickPartyTarget, setQuickPartyTarget] = useState<'jama' | 'naam' | null>(null);
+
+  useEffect(() => {
+    if (initialSubTab) setSubView(initialSubTab);
+  }, [initialSubTab]);
 
   const activeParties = useMemo(() => parties.filter((p) => !p.is_deleted), [parties]);
   const defaultJamaId = activeParties[0]?.id ?? '__sys_cash_sales__';
@@ -93,6 +116,16 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
   const [hHead, setHHead] = useState<string>('Shop Misc Expense');
   const [hAmount, setHAmount] = useState<string>('');
   const [hNarration, setHNarration] = useState<string>('');
+
+  // Uchanti (Temporary Cash Advances) inline draft & settle state
+  const [uHolder, setUHolder] = useState<string>('');
+  const [uPurpose, setUPurpose] = useState<string>('');
+  const [uAmount, setUAmount] = useState<string>('');
+  const [uPostToRokad, setUPostToRokad] = useState<boolean>(true);
+  const [settlingUchantiId, setSettlingUchantiId] = useState<string | null>(null);
+  const [settleMode, setSettleMode] = useState<UchantiSettlementMode>('cash_return');
+  const [settlePartyId, setSettlePartyId] = useState<string>(activeParties[0]?.id ?? '');
+  const [settleNotes, setSettleNotes] = useState<string>('');
 
   // Transfer Day modal & Scan Attachment modal
   const [showTransferModal, setShowTransferModal] = useState(false);
@@ -156,6 +189,19 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
     const dayRows = active.filter((h) => h.date === selectedDate);
     return { totalIn, totalOut, balance: totalIn - totalOut, dayRows };
   }, [holaytiEntries, selectedDate]);
+
+  // Uchanti (Temporary Cash Advances) summary
+  const uchantiSummary = useMemo(() => {
+    const active = uchantiEntries
+      .filter((u) => !u.is_deleted)
+      .sort((a, b) => (a.status === b.status ? b.date.localeCompare(a.date) : a.status === 'open' ? -1 : 1));
+    const openRows = active.filter((u) => u.status === 'open');
+    const openTotal = openRows.reduce((s, u) => s + u.amountGiven, 0);
+    const settledTotal = active
+      .filter((u) => u.status === 'settled')
+      .reduce((s, u) => s + u.amountSettled, 0);
+    return { active, openCount: openRows.length, openTotal, settledTotal };
+  }, [uchantiEntries]);
 
   const jamaHeading =
     notation === 'mahajani'
@@ -333,6 +379,63 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
     }
   }
 
+  async function handleIssueUchanti(e: React.FormEvent) {
+    e.preventDefault();
+    setActionError('');
+    if (!activeUser.canCreate) {
+      setActionError(`Role "${activeUser.role}" cannot issue Uchanti advances.`);
+      return;
+    }
+    const amt = Number(uAmount) || 0;
+    if (!uHolder.trim() || amt <= 0) {
+      setActionError('Enter Staff / Driver / Agent name and a valid Uchanti amount.');
+      return;
+    }
+    try {
+      await saveUchantiEntry(
+        {
+          id: generateId('uch'),
+          date: selectedDate,
+          holderName: uHolder.trim(),
+          purpose: uPurpose.trim() || 'Temporary shop advance',
+          amountGiven: amt,
+          amountSettled: 0,
+          status: 'open',
+          updated_at: Date.now(),
+        },
+        uPostToRokad
+      );
+      setUHolder('');
+      setUPurpose('');
+      setUAmount('');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to issue Uchanti.');
+    }
+  }
+
+  async function handleConfirmSettleUchanti(entry: UchantiEntry) {
+    setActionError('');
+    const targetParty =
+      settleMode === 'party_ledger'
+        ? activeParties.find((p) => p.id === settlePartyId)
+        : undefined;
+    if (settleMode === 'party_ledger' && !targetParty) {
+      setActionError('Select a target party ledger to transfer this Uchanti advance.');
+      return;
+    }
+    try {
+      await settleUchantiEntry(entry, settleMode, {
+        settledDate: selectedDate,
+        targetParty,
+        notes: settleNotes.trim(),
+      });
+      setSettlingUchantiId(null);
+      setSettleNotes('');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to settle Uchanti.');
+    }
+  }
+
   async function handleTransferDay(e: React.FormEvent) {
     e.preventDefault();
     try {
@@ -359,7 +462,7 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
       {/* Dense Control Strip */}
       <div className="bg-white border border-[#CBD5E1] rounded px-3 py-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          {/* Sub-view switcher: Rokad Panna | Holayti Petty Cash | Month-Wise Day Book */}
+          {/* Sub-view switcher: Rokad Panna | Holayti | Uchanti | Month-Wise Day Book */}
           <div className="inline-flex border border-[#CBD5E1] rounded overflow-hidden bg-slate-100" role="tablist">
             <button
               type="button"
@@ -377,11 +480,27 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
               role="tab"
               aria-selected={subView === 'holayti'}
               onClick={() => setSubView('holayti')}
-              className={`h-[30px] px-2.5 text-xs font-semibold border-x border-[#CBD5E1] transition-colors whitespace-nowrap ${
+              className={`h-[30px] px-2.5 text-xs font-semibold border-l border-[#CBD5E1] transition-colors whitespace-nowrap ${
                 subView === 'holayti' ? 'bg-[#0F172A] text-white' : 'text-slate-700 hover:bg-slate-200'
               }`}
             >
-              {notation === 'mahajani' ? 'Holayti (Petty Cash)' : 'Petty Cash'}
+              {notation === 'mahajani' ? 'Holayti (Petty)' : 'Petty Cash'}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subView === 'uchanti'}
+              onClick={() => setSubView('uchanti')}
+              className={`h-[30px] px-2.5 text-xs font-semibold border-x border-[#CBD5E1] transition-colors whitespace-nowrap inline-flex items-center gap-1 ${
+                subView === 'uchanti' ? 'bg-[#0F172A] text-white' : 'text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              <span>{lang === 'hi' ? 'उचंती (Uchanti)' : 'Uchanti (Advances)'}</span>
+              {uchantiSummary.openCount > 0 && (
+                <span className="px-1 rounded bg-amber-500 text-[#0F172A] font-mono text-[10px] font-bold">
+                  {uchantiSummary.openCount}
+                </span>
+              )}
             </button>
             <button
               type="button"
@@ -453,6 +572,16 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                 <ArrowLeftRight className="w-3.5 h-3.5" />
                 Transfer Date
               </button>
+              {onOpenBahiPrint && (
+                <button
+                  type="button"
+                  onClick={() => onOpenBahiPrint('rokad_panna', selectedDate)}
+                  className="h-[30px] inline-flex items-center gap-1 px-2.5 text-xs font-semibold text-white bg-[#0F172A] rounded hover:bg-slate-800 whitespace-nowrap"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Print Bahi
+                </button>
+              )}
             </>
           )}
         </div>
@@ -595,29 +724,43 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                         {editingJamaId ? 'EDIT' : '+NEW'}
                       </td>
                       <td className="p-1 border-r border-slate-200">
-                        <select
-                          ref={jPartyRef}
-                          id="rokad-party"
-                          aria-label="Jama Party Account"
-                          value={jPartyId}
-                          onChange={(e) => setJPartyId(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              jDiscRef.current?.focus();
-                            }
-                          }}
-                          className="w-full h-[34px] px-1.5 text-xs bg-white border border-[#CBD5E1] rounded"
-                        >
-                          <option value="__sys_cash_sales__">
-                            {lang === 'hi' ? 'नकद बिक्री / सीधी आवक (System)' : 'Cash Sales / Direct Receipt (System)'}
-                          </option>
-                          {activeParties.map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {lang === 'hi' ? p.nameHi : p.name} ({formatINR(Math.abs(partyBalances[p.id] ?? 0), false)})
+                        <div className="flex items-center gap-1">
+                          <select
+                            ref={jPartyRef}
+                            id="rokad-party"
+                            aria-label="Jama Party Account"
+                            value={jPartyId}
+                            onChange={(e) => setJPartyId(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && !e.shiftKey) {
+                                e.preventDefault();
+                                jDiscRef.current?.focus();
+                              } else if (e.altKey && e.key.toLowerCase() === 'c') {
+                                e.preventDefault();
+                                setQuickPartyTarget('jama');
+                              }
+                            }}
+                            className="flex-1 min-w-0 h-[34px] px-1.5 text-xs bg-white border border-[#CBD5E1] rounded"
+                          >
+                            <option value="__sys_cash_sales__">
+                              {lang === 'hi' ? 'नकद बिक्री / सीधी आवक (System)' : 'Cash Sales / Direct Receipt (System)'}
                             </option>
-                          ))}
-                        </select>
+                            {activeParties.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {lang === 'hi' ? p.nameHi : p.name} ({formatINR(Math.abs(partyBalances[p.id] ?? 0), false)})
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            title="Create Naya Khata inline (Alt+C)"
+                            onClick={() => setQuickPartyTarget('jama')}
+                            aria-label="New Jama Party (Alt+C)"
+                            className="h-[34px] px-1.5 shrink-0 rounded border border-[#CBD5E1] bg-white hover:bg-amber-50 text-slate-700"
+                          >
+                            <UserPlus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </td>
                       <td className="p-1 border-r border-slate-200">
                         <select
@@ -643,7 +786,8 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') {
                               e.preventDefault();
-                              jAmtRef.current?.focus();
+                              if (e.shiftKey) jPartyRef.current?.focus();
+                              else jAmtRef.current?.focus();
                             }
                           }}
                           className="w-full h-[34px] px-1.5 text-xs font-mono tabular-nums text-right bg-white border border-[#CBD5E1] rounded"
@@ -661,7 +805,8 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') {
                               e.preventDefault();
-                              void submitInlineJama();
+                              if (e.shiftKey) jDiscRef.current?.focus();
+                              else void submitInlineJama();
                             }
                           }}
                           className="w-full h-[34px] px-1.5 text-xs font-mono font-semibold tabular-nums text-right bg-white border border-[#CBD5E1] rounded"
@@ -812,28 +957,42 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                         {editingNaamId ? 'EDIT' : '+NEW'}
                       </td>
                       <td className="p-1 border-r border-slate-200">
-                        <select
-                          ref={nPartyRef}
-                          aria-label="Naam Party Account"
-                          value={nPartyId}
-                          onChange={(e) => setNPartyId(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              nExpRef.current?.focus();
-                            }
-                          }}
-                          className="w-full h-[34px] px-1.5 text-xs bg-white border border-[#CBD5E1] rounded"
-                        >
-                          <option value="__sys_shop_exp__">
-                            {lang === 'hi' ? 'दुकान खर्च / सीधा भुगतान (System)' : 'Shop Expense / Direct Payment (System)'}
-                          </option>
-                          {activeParties.map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {lang === 'hi' ? p.nameHi : p.name} ({formatINR(Math.abs(partyBalances[p.id] ?? 0), false)})
+                        <div className="flex items-center gap-1">
+                          <select
+                            ref={nPartyRef}
+                            aria-label="Naam Party Account"
+                            value={nPartyId}
+                            onChange={(e) => setNPartyId(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && !e.shiftKey) {
+                                e.preventDefault();
+                                nExpRef.current?.focus();
+                              } else if (e.altKey && e.key.toLowerCase() === 'c') {
+                                e.preventDefault();
+                                setQuickPartyTarget('naam');
+                              }
+                            }}
+                            className="flex-1 min-w-0 h-[34px] px-1.5 text-xs bg-white border border-[#CBD5E1] rounded"
+                          >
+                            <option value="__sys_shop_exp__">
+                              {lang === 'hi' ? 'दुकान खर्च / सीधा भुगतान (System)' : 'Shop Expense / Direct Payment (System)'}
                             </option>
-                          ))}
-                        </select>
+                            {activeParties.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {lang === 'hi' ? p.nameHi : p.name} ({formatINR(Math.abs(partyBalances[p.id] ?? 0), false)})
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            title="Create Naya Khata inline (Alt+C)"
+                            onClick={() => setQuickPartyTarget('naam')}
+                            aria-label="New Naam Party (Alt+C)"
+                            className="h-[34px] px-1.5 shrink-0 rounded border border-[#CBD5E1] bg-white hover:bg-amber-50 text-slate-700"
+                          >
+                            <UserPlus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </td>
                       <td className="p-1 border-r border-slate-200">
                         <select
@@ -859,7 +1018,8 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') {
                               e.preventDefault();
-                              nAmtRef.current?.focus();
+                              if (e.shiftKey) nPartyRef.current?.focus();
+                              else nAmtRef.current?.focus();
                             }
                           }}
                           className="w-full h-[34px] px-1.5 text-xs font-mono tabular-nums text-right bg-white border border-[#CBD5E1] rounded"
@@ -877,7 +1037,8 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') {
                               e.preventDefault();
-                              void submitInlineNaam();
+                              if (e.shiftKey) nExpRef.current?.focus();
+                              else void submitInlineNaam();
                             }
                           }}
                           className="w-full h-[34px] px-1.5 text-xs font-mono font-semibold tabular-nums text-right bg-white border border-[#CBD5E1] rounded"
@@ -1055,6 +1216,212 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
         </div>
       )}
 
+      {/* VIEW 2B: UCHANTI (TEMPORARY CASH ADVANCES TO STAFF / DRIVERS / AGENTS) */}
+      {subView === 'uchanti' && (
+        <div className="bg-white border border-[#CBD5E1] rounded overflow-hidden">
+          <div className="px-3 py-2 bg-slate-50 border-b border-[#CBD5E1] flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <HandCoins className="w-4 h-4 text-amber-600" />
+              <span className="text-xs font-bold text-slate-900">
+                {lang === 'hi'
+                  ? 'उचंती रजिस्टर — अस्थायी नकद अग्रिम (Uchanti Advances)'
+                  : 'Uchanti Register (उचंती) — Temporary Cash Advances to Staff, Drivers & Agents'}
+              </span>
+            </div>
+            <div className="flex items-center gap-4 text-xs font-mono tabular-nums">
+              <span className="text-amber-700 font-bold">
+                Open Advances ({uchantiSummary.openCount}): {formatINR(uchantiSummary.openTotal)}
+              </span>
+              <span className="text-[#047857]">
+                Settled: {formatINR(uchantiSummary.settledTotal)}
+              </span>
+            </div>
+          </div>
+
+          <form
+            onSubmit={handleIssueUchanti}
+            className="p-2.5 border-b border-[#CBD5E1] bg-amber-50/35 grid grid-cols-1 md:grid-cols-12 gap-2 items-center"
+          >
+            <input
+              value={uHolder}
+              onChange={(e) => setUHolder(e.target.value)}
+              placeholder="Staff / Driver / Agent Name *"
+              aria-label="Uchanti Holder Name"
+              className="md:col-span-3 h-[34px] px-2 text-xs bg-white border border-[#CBD5E1] rounded"
+            />
+            <input
+              value={uPurpose}
+              onChange={(e) => setUPurpose(e.target.value)}
+              placeholder="Purpose (Diesel, Mandi Freight, Market Purchase…)"
+              aria-label="Uchanti Purpose"
+              className="md:col-span-3 h-[34px] px-2 text-xs bg-white border border-[#CBD5E1] rounded"
+            />
+            <input
+              type="number"
+              step="0.01"
+              value={uAmount}
+              onChange={(e) => setUAmount(e.target.value)}
+              placeholder="Amount ₹"
+              aria-label="Uchanti Amount"
+              className="md:col-span-2 h-[34px] px-2 text-xs font-mono text-right bg-white border border-[#CBD5E1] rounded"
+            />
+            <label className="md:col-span-2 inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={uPostToRokad}
+                onChange={(e) => setUPostToRokad(e.target.checked)}
+              />
+              Post Naam to Rokad
+            </label>
+            <button
+              type="submit"
+              className="md:col-span-2 h-[34px] px-3 text-xs font-semibold text-white bg-[#0F172A] rounded hover:bg-slate-800"
+            >
+              + Issue Uchanti
+            </button>
+          </form>
+
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-slate-50 border-b border-[#CBD5E1] h-[32px] text-slate-600 font-semibold">
+                <th className="px-3">Date</th>
+                <th className="px-3">Staff / Driver / Agent</th>
+                <th className="px-3">Purpose / Settlement Detail</th>
+                <th className="px-3 text-right">Amount (₹)</th>
+                <th className="px-3">Status</th>
+                <th className="px-3 text-right">One-Click Settle</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              {uchantiSummary.active.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-3 py-6 text-center text-slate-500">
+                    No temporary Uchanti advances recorded yet. Issue an advance above to track unbilled cash given to drivers or staff.
+                  </td>
+                </tr>
+              ) : (
+                uchantiSummary.active.map((u) => (
+                  <React.Fragment key={u.id}>
+                    <tr className="h-[36px] hover:bg-slate-50">
+                      <td className="px-3 font-mono">{formatDisplayDate(u.date)}</td>
+                      <td className="px-3 font-semibold text-slate-900">{u.holderName}</td>
+                      <td className="px-3 text-slate-600">
+                        <div>{u.purpose}</div>
+                        {u.status === 'settled' && (
+                          <div className="text-[10.5px] text-[#047857]">
+                            Settled on {u.settledDate ? formatDisplayDate(u.settledDate) : '—'} via{' '}
+                            <strong>
+                              {u.settlementMode === 'cash_return'
+                                ? 'Cash Return'
+                                : u.settlementMode === 'expense'
+                                  ? 'Shop Expense'
+                                  : `Party Ledger (${u.settlementTargetPartyName || 'Party'})`}
+                            </strong>
+                            {u.settlementNotes ? ` · ${u.settlementNotes}` : ''}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 text-right font-mono font-bold tabular-nums text-slate-900">
+                        {formatINR(u.amountGiven)}
+                      </td>
+                      <td className="px-3">
+                        {u.status === 'open' ? (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-300 text-amber-800 text-[10.5px] font-bold">
+                            OPEN
+                          </span>
+                        ) : (
+                          <span className="px-1.5 py-0.5 rounded bg-[#ECFDF5] border border-emerald-200 text-[#047857] text-[10.5px] font-bold inline-flex items-center gap-1">
+                            <CheckCircle2 className="w-3 h-3" />
+                            SETTLED
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 text-right">
+                        {u.status === 'open' ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSettlingUchantiId(settlingUchantiId === u.id ? null : u.id);
+                              setSettleMode('cash_return');
+                              setSettlePartyId(activeParties[0]?.id ?? '');
+                              setSettleNotes('');
+                            }}
+                            className="h-[26px] px-2.5 rounded bg-[#047857] hover:bg-emerald-800 text-white text-[11px] font-semibold"
+                          >
+                            Settle Uchanti
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">Closed</span>
+                        )}
+                      </td>
+                    </tr>
+                    {settlingUchantiId === u.id && (
+                      <tr className="bg-emerald-50/40">
+                        <td colSpan={6} className="px-3 py-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[11px] font-bold text-slate-800">
+                              Settle {formatINR(u.amountGiven)} ({u.holderName}) into:
+                            </span>
+                            <select
+                              aria-label="Uchanti Settlement Mode"
+                              value={settleMode}
+                              onChange={(e) => setSettleMode(e.target.value as UchantiSettlementMode)}
+                              className="h-[30px] px-2 text-xs bg-white border border-[#CBD5E1] rounded"
+                            >
+                              <option value="cash_return">Cash Return to Rokad (Jama)</option>
+                              <option value="expense">Book as Shop Expense (0 Cash Impact)</option>
+                              <option value="party_ledger">Transfer to Party Ledger</option>
+                            </select>
+                            {settleMode === 'party_ledger' && (
+                              <select
+                                aria-label="Target Party for Uchanti"
+                                value={settlePartyId}
+                                onChange={(e) => setSettlePartyId(e.target.value)}
+                                className="h-[30px] px-2 text-xs bg-white border border-[#CBD5E1] rounded"
+                              >
+                                {activeParties.length === 0 ? (
+                                  <option value="">-- Create a party first --</option>
+                                ) : (
+                                  activeParties.map((p) => (
+                                    <option key={p.id} value={p.id}>
+                                      {p.name}
+                                    </option>
+                                  ))
+                                )}
+                              </select>
+                            )}
+                            <input
+                              value={settleNotes}
+                              onChange={(e) => setSettleNotes(e.target.value)}
+                              placeholder="Settlement remark / bill ref"
+                              className="flex-1 min-w-[160px] h-[30px] px-2 text-xs bg-white border border-[#CBD5E1] rounded"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => void handleConfirmSettleUchanti(u)}
+                              className="h-[30px] px-3 rounded bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-semibold"
+                            >
+                              Confirm Settle
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSettlingUchantiId(null)}
+                              className="h-[30px] px-2.5 rounded border border-[#CBD5E1] bg-white text-xs text-slate-600"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
       {/* VIEW 3: SINGLE-PAGE MONTH-WISE DAY BOOK */}
       {subView === 'month_daybook' && (
         <div className="bg-white border border-[#CBD5E1] rounded overflow-hidden">
@@ -1169,6 +1536,25 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
             setAttachTarget(updated);
           }}
           onClose={() => setAttachTarget(null)}
+        />
+      )}
+
+      {/* Zero-Navigation Inline Naya Khata Modal (Alt+C) */}
+      {quickPartyTarget && (
+        <QuickPartyModal
+          lang={lang}
+          defaultRole={quickPartyTarget === 'jama' ? 'customer' : 'supplier'}
+          defaultStateCode={settings.stateCode}
+          onClose={() => setQuickPartyTarget(null)}
+          onCreated={(party) => {
+            if (quickPartyTarget === 'jama') {
+              setJPartyId(party.id);
+              setTimeout(() => jAmtRef.current?.focus(), 40);
+            } else {
+              setNPartyId(party.id);
+              setTimeout(() => nAmtRef.current?.focus(), 40);
+            }
+          }}
         />
       )}
     </div>

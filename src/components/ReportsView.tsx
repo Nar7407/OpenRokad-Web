@@ -9,6 +9,7 @@ import {
   Landmark,
   Percent,
   Plus,
+  Printer,
   RefreshCw,
   Scale,
   TrendingUp,
@@ -48,6 +49,7 @@ import {
   saveTdsEntry,
 } from '../db/database';
 import { formatDisplayDate, formatINR, todayISO } from '../i18n/translations';
+import type { BahiPrintFormat } from './BahiPrintModal';
 
 interface ReportsViewProps {
   lang: Language;
@@ -60,6 +62,7 @@ interface ReportsViewProps {
   rokadEntries: RokadEntry[];
   tdsEntries: TdsEntry[];
   journals: JournalEntry[];
+  onOpenBahiPrint?: (format?: BahiPrintFormat) => void;
 }
 
 type ReportTab =
@@ -86,6 +89,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   rokadEntries,
   tdsEntries,
   journals,
+  onOpenBahiPrint,
 }) => {
   const [activeTab, setActiveTab] = useState<ReportTab>('tax_trading');
   const [pnlMode, setPnlMode] = useState<'summary' | 'day' | 'item' | 'party'>('summary');
@@ -376,6 +380,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           ))}
         </div>
         <div className="flex items-center gap-2 text-xs">
+          {onOpenBahiPrint && (
+            <button
+              type="button"
+              onClick={() => onOpenBahiPrint(activeTab === 'daybook' ? 'daybook_rokad' : 'rokad_panna')}
+              className="h-[30px] px-2.5 rounded bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              Print Traditional Bahi
+            </button>
+          )}
           <span className="px-2 py-0.5 rounded bg-slate-100 border border-[#CBD5E1] font-mono text-[11px] text-slate-700">
             Mode: {isWestern ? 'Western (Dr / Cr)' : 'Mahajani (Jama / Naam)'}
           </span>

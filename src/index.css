@@ -60,11 +60,17 @@
   #printable-invoice-area,
   #printable-invoice-area *,
   #printable-salary-sheet,
-  #printable-salary-sheet * {
+  #printable-salary-sheet *,
+  #printable-bahi-area,
+  #printable-bahi-area *,
+  #printable-purja-area,
+  #printable-purja-area * {
     visibility: visible;
   }
   #printable-invoice-area,
-  #printable-salary-sheet {
+  #printable-salary-sheet,
+  #printable-bahi-area,
+  #printable-purja-area {
     position: absolute;
     left: 0;
     top: 0;
