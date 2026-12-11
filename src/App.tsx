@@ -50,6 +50,8 @@ import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { DataHealthDrawer } from './components/DataHealthDrawer';
 import { QuickPartyModal } from './components/InlineMasterModals';
 import { InvoicePrintModal } from './components/InvoicePrintModal';
+import { CloudSyncHeaderControl } from './components/CloudSyncHeaderControl';
+import { useAutoSync } from './hooks/useAutoSync';
 
 type ModuleId =
   | 'rokad'
@@ -180,10 +182,7 @@ export default function App() {
     ).closingForDay;
   }, [settings, rokadEntries, invoices]);
 
-  const pendingSyncCount = useMemo(
-    () => syncEvents.filter((e) => e.sync_status !== 'synced').length,
-    [syncEvents]
-  );
+  const autoSync = useAutoSync(settings);
 
   // Live Audit & Smart Mistake Finder diagnostics for Health Drawer badge
   const diagnosticIssues = useMemo(() => {
@@ -472,6 +471,7 @@ export default function App() {
             settings={settings}
             activeUser={activeUser}
             syncEvents={syncEvents}
+            autoSync={autoSync}
             onSwitchUser={handleRequestSwitchUser}
           />
         );
@@ -491,17 +491,17 @@ export default function App() {
       {/* PERSISTENT 44px DEEP SLATE NAVY COMMAND HEADER */}
       <header className="no-print h-[44px] bg-[#0F172A] text-[#F8FAFC] border-b border-slate-800 px-2.5 flex items-center justify-between gap-2 shrink-0 z-30">
         {/* Left: Mobile Menu / Rail Toggle + Firm Switcher + GSTIN + FY */}
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0 shrink">
           <button
             onClick={() => setMobileMenuOpen((v) => !v)}
-            className="md:hidden p-1 rounded hover:bg-slate-800 text-slate-300"
+            className="md:hidden p-1 rounded hover:bg-slate-800 text-slate-300 shrink-0"
             title="Menu"
           >
             <Menu className="w-4 h-4" />
           </button>
           <button
             onClick={() => setRailCollapsed((v) => !v)}
-            className="hidden md:flex p-1 rounded hover:bg-slate-800 text-slate-300"
+            className="hidden md:flex p-1 rounded hover:bg-slate-800 text-slate-300 shrink-0"
             title={railCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}
           >
             {railCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
@@ -511,12 +511,12 @@ export default function App() {
             <span className="font-bold text-sm tracking-tight text-amber-400 shrink-0">
               {lang === 'hi' ? 'खाता पन्ना' : 'KhataPanna'}
             </span>
-            <span className="text-slate-600 hidden sm:inline">|</span>
+            <span className="text-slate-600 hidden sm:inline shrink-0">|</span>
             <select
               aria-label="Active Company"
               value={settings.activeFirmId}
               onChange={(e) => handleQuickSwitchFirm(e.target.value)}
-              className="hidden sm:block h-[28px] max-w-[210px] truncate bg-slate-800/90 text-[#F8FAFC] border border-slate-700 rounded px-2 text-xs font-medium"
+              className="hidden sm:block h-[28px] max-w-[145px] 2xl:max-w-[200px] min-w-[90px] truncate bg-slate-800/90 text-[#F8FAFC] border border-slate-700 rounded px-1.5 text-xs font-medium"
             >
               {settings.firms.map((f) => (
                 <option key={f.id} value={f.id}>
@@ -525,18 +525,18 @@ export default function App() {
               ))}
             </select>
             {settings.gstin && (
-              <span className="hidden xl:inline-block font-mono text-[11px] text-slate-400">
+              <span className="hidden 2xl:inline-block font-mono text-[11px] text-slate-400 shrink-0">
                 GSTIN: {settings.gstin}
               </span>
             )}
-            <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[10px] font-semibold text-amber-300 shrink-0">
+            <span className="hidden lg:inline-block px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[10px] font-semibold text-amber-300 shrink-0 whitespace-nowrap">
               {settings.financialYear}
             </span>
           </div>
         </div>
 
         {/* Center: Visible Keyboard Shortcut Badges */}
-        <div className="hidden lg:flex items-center gap-1">
+        <div className="hidden xl:flex items-center gap-1 shrink-0">
           {[
             { id: 'sale' as ModuleId, k: 'F2', lbl: lang === 'hi' ? 'बिक्री' : 'Sale' },
             { id: 'purchase' as ModuleId, k: 'F3', lbl: lang === 'hi' ? 'खरीद' : 'Purchase' },
@@ -546,7 +546,7 @@ export default function App() {
             <button
               key={s.id}
               onClick={() => openAndFocusTab(s.id)}
-              className={`h-[26px] px-2 rounded text-[11px] font-medium flex items-center gap-1 border transition-colors ${
+              className={`h-[26px] px-1.5 rounded text-[11px] font-medium flex items-center gap-1 border transition-colors whitespace-nowrap ${
                 activeTab === s.id
                   ? 'bg-amber-500 text-slate-950 border-amber-400 font-bold'
                   : 'bg-slate-800/80 text-slate-200 border-slate-700 hover:bg-slate-700'
@@ -558,7 +558,7 @@ export default function App() {
           ))}
         </div>
 
-        {/* Right: Ctrl+K Search, Print Bahi, Health Audit, Live Cash, Mahajani/Western, EN/हिं, Sync */}
+        {/* Right: Ctrl+K Search, Print Bahi, Health Audit, Live Cash, Mahajani/Western, EN/हिं, Google Sync */}
         <div className="flex items-center gap-1.5 shrink-0">
           {/* Global Command Palette (Ctrl+K) */}
           <button
@@ -566,10 +566,10 @@ export default function App() {
             onClick={() => setShowCommandPalette(true)}
             title="Global Search & Command Palette (Ctrl+K)"
             aria-label="Open Command Palette (Ctrl+K)"
-            className="h-[28px] px-2 rounded bg-slate-800 border border-slate-700 hover:bg-slate-700 text-[11px] font-medium flex items-center gap-1.5 text-slate-200"
+            className="h-[28px] px-1.5 rounded bg-slate-800 border border-slate-700 hover:bg-slate-700 text-[11px] font-medium flex items-center gap-1 text-slate-200"
           >
             <Search className="w-3.5 h-3.5 text-amber-400" />
-            <span className="hidden xl:inline">Search</span>
+            <span className="hidden 2xl:inline">Search</span>
             <kbd className="font-mono text-[10px] px-1 rounded bg-slate-900 border border-slate-700 text-slate-300">
               Ctrl+K
             </kbd>
@@ -581,10 +581,10 @@ export default function App() {
             onClick={() => setBahiPrintConfig({ format: 'rokad_panna', date: todayISO() })}
             title="Print Traditional Bahi (Rokad Panna, Jama Bahi, Nakal Bahi, Day Book)"
             aria-label="Print Traditional Bahi"
-            className="hidden sm:flex h-[28px] px-2 rounded bg-slate-800 border border-slate-700 hover:bg-slate-700 text-[11px] font-semibold items-center gap-1 text-slate-200"
+            className="hidden sm:flex h-[28px] px-1.5 rounded bg-slate-800 border border-slate-700 hover:bg-slate-700 text-[11px] font-semibold items-center gap-1 text-slate-200"
           >
             <Printer className="w-3.5 h-3.5 text-slate-300" />
-            <span className="hidden xl:inline">Bahi</span>
+            <span className="hidden 2xl:inline">Bahi</span>
           </button>
 
           {/* Data Health & Audit Drawer */}
@@ -593,7 +593,7 @@ export default function App() {
             onClick={() => setShowHealthDrawer(true)}
             title="Data Health & Recompile — Smart Mistake Finder"
             aria-label="Open Data Health Drawer"
-            className={`hidden md:flex h-[28px] px-2 rounded border text-[11px] font-semibold items-center gap-1 ${
+            className={`hidden md:flex h-[28px] px-1.5 rounded border text-[11px] font-semibold items-center gap-1 ${
               diagnosticIssues.some((i) => i.severity === 'high')
                 ? 'bg-red-950/90 border-red-700 text-red-200 hover:bg-red-900'
                 : diagnosticIssues.length > 0
@@ -609,7 +609,7 @@ export default function App() {
           <button
             onClick={() => openAndFocusTab('rokad')}
             title="Live Cash-in-Hand (Rokad Closing Balance)"
-            className="h-[28px] px-2 rounded bg-emerald-950/90 border border-emerald-700/70 flex items-center gap-1.5 text-xs"
+            className="h-[28px] px-2 rounded bg-emerald-950/90 border border-emerald-700/70 flex items-center gap-1 text-xs whitespace-nowrap"
           >
             <span className="text-[10px] uppercase tracking-wider text-emerald-300 font-semibold hidden sm:inline">
               {lang === 'hi' ? 'रोकड़' : 'Cash'}
@@ -623,7 +623,7 @@ export default function App() {
           <button
             onClick={toggleNotation}
             title="Switch Accounting Notation (Mahajani Jama/Naam vs Western Dr/Cr)"
-            className="hidden sm:flex h-[28px] px-2 rounded bg-slate-800 border border-slate-700 hover:bg-slate-700 text-[11px] font-semibold items-center gap-1 text-slate-200"
+            className="hidden sm:flex h-[28px] px-1.5 rounded bg-slate-800 border border-slate-700 hover:bg-slate-700 text-[11px] font-semibold items-center text-slate-200 whitespace-nowrap"
           >
             <span>{notation === 'mahajani' ? 'Mahajani' : 'Dr / Cr'}</span>
           </button>
@@ -632,28 +632,26 @@ export default function App() {
           <button
             onClick={toggleLanguage}
             title="Toggle English / Hindi"
-            className="h-[28px] px-2 rounded bg-slate-800 border border-slate-700 hover:bg-slate-700 text-[11px] font-semibold flex items-center gap-1 text-amber-300"
+            className="h-[28px] px-1.5 rounded bg-slate-800 border border-slate-700 hover:bg-slate-700 text-[11px] font-semibold flex items-center gap-1 text-amber-300 whitespace-nowrap"
           >
             <Languages className="w-3.5 h-3.5" />
-            <span>{lang === 'en' ? 'EN / हिं' : 'हिं / EN'}</span>
+            <span>{lang === 'en' ? 'EN/हिं' : 'हिं/EN'}</span>
           </button>
 
-          {/* Sync Queue Indicator */}
-          <button
-            onClick={() => openAndFocusTab('sync')}
-            title="Offline Event Queue & Pen-Drive Sync"
-            className="hidden md:flex h-[28px] px-2 rounded bg-slate-800 border border-slate-700 hover:bg-slate-700 text-[11px] font-mono items-center gap-1 text-slate-300"
-          >
-            <Database className="w-3 h-3 text-emerald-400" />
-            <span>{pendingSyncCount}</span>
-          </button>
+          {/* Google Sign-In & Live Cloud Sync Status Pill */}
+          <CloudSyncHeaderControl
+            lang={lang}
+            settings={settings}
+            autoSync={autoSync}
+            onOpenSyncSettings={() => openAndFocusTab('sync')}
+          />
 
           {/* Active User Role */}
           <select
             aria-label="Active User Role"
             value={activeUser.id}
             onChange={(e) => handleRequestSwitchUser(e.target.value)}
-            className="hidden xl:block h-[28px] bg-slate-800 text-slate-200 border border-slate-700 rounded px-1.5 text-[11px] font-medium"
+            className="hidden 2xl:block h-[28px] bg-slate-800 text-slate-200 border border-slate-700 rounded px-1.5 text-[11px] font-medium"
           >
             {settings.users.map((u) => (
               <option key={u.id} value={u.id}>

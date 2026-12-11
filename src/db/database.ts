@@ -4,6 +4,7 @@ import type {
   CompanySettings,
   Employee,
   Godown,
+  GoogleUserProfile,
   HolaytiEntry,
   InventoryItem,
   Invoice,
@@ -14,6 +15,9 @@ import type {
   StockTransfer,
   SyncEntityType,
   SyncEnvelope,
+  SyncLogEntry,
+  SyncMetadata,
+  SyncOutboxRecord,
   TaskReminder,
   TdsEntry,
   UchantiEntry,
@@ -22,6 +26,70 @@ import type {
 import { round3 } from '../engine/talpati';
 
 const DEVICE_ID_KEY = 'khatapanna_device_id';
+const PROFILE_CACHE_KEY = 'khatapanna_google_profile_v1';
+
+// Lightweight pub/sub for automatic debounced background sync on every local mutation
+type LocalWriteListener = (record: SyncOutboxRecord) => void;
+const localWriteListeners = new Set<LocalWriteListener>();
+
+export function subscribeToLocalWrites(listener: LocalWriteListener): () => void {
+  localWriteListeners.add(listener);
+  return () => {
+    localWriteListeners.delete(listener);
+  };
+}
+
+function notifyLocalWrite(record: SyncOutboxRecord): void {
+  for (const listener of localWriteListeners) {
+    try {
+      listener(record);
+    } catch {
+      // Never let sync listener interfere with local accounting writes
+    }
+  }
+}
+
+export function getCachedGoogleProfileSync(): GoogleUserProfile | null {
+  try {
+    const raw = localStorage.getItem(PROFILE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<GoogleUserProfile>;
+    if (!parsed || typeof parsed.google_sub !== 'string' || typeof parsed.email !== 'string') {
+      return null;
+    }
+    return {
+      google_sub: parsed.google_sub,
+      email: parsed.email,
+      name: parsed.name || parsed.email,
+      avatar_url: parsed.avatar_url || '',
+      signed_in_at: typeof parsed.signed_in_at === 'number' ? parsed.signed_in_at : Date.now(),
+      last_token_issued_at: parsed.last_token_issued_at,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function setCachedGoogleProfileSync(profile: GoogleUserProfile | null): void {
+  try {
+    if (!profile) {
+      localStorage.removeItem(PROFILE_CACHE_KEY);
+    } else {
+      // Explicitly persist ONLY non-secret profile metadata (never access tokens)
+      const safeProfile: GoogleUserProfile = {
+        google_sub: profile.google_sub,
+        email: profile.email,
+        name: profile.name,
+        avatar_url: profile.avatar_url,
+        signed_in_at: profile.signed_in_at,
+        last_token_issued_at: profile.last_token_issued_at,
+      };
+      localStorage.setItem(PROFILE_CACHE_KEY, JSON.stringify(safeProfile));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 export function getOrCreateDeviceId(): string {
   try {
@@ -44,6 +112,9 @@ export function generateId(prefix: string): string {
 
 export class KhataPannaDB extends Dexie {
   sync_events!: Table<SyncEnvelope, string>;
+  sync_outbox!: Table<SyncOutboxRecord, string>;
+  sync_meta!: Table<SyncMetadata, string>;
+  sync_logs!: Table<SyncLogEntry, string>;
   parties!: Table<Party, string>;
   items!: Table<InventoryItem, string>;
   godowns!: Table<Godown, string>;
@@ -107,6 +178,27 @@ export class KhataPannaDB extends Dexie {
       reminders: 'id, dueDate, completed, updated_at',
       settings: 'id, updated_at',
     });
+    this.version(4).stores({
+      sync_events: 'id, entity_type, entity_id, updated_at, device_id, user_id, is_deleted, sync_status',
+      sync_outbox: 'id, entity_type, entity_id, updated_at, device_id, user_id, is_deleted, sync_status',
+      sync_meta: 'id, updated_at',
+      sync_logs: 'id, timestamp, status',
+      parties: 'id, name, alias, role, gstin, city, area, updated_at',
+      items: 'id, name, barcode, hsnCode, category, itemGroup, updated_at',
+      godowns: 'id, name, updated_at',
+      invoices: 'id, invoiceNo, type, date, partyId, updated_at',
+      rokad_entries: 'id, date, side, partyId, linkedInvoiceId, updated_at',
+      holayti_entries: 'id, date, side, head, updated_at',
+      uchanti_entries: 'id, date, holderName, status, updated_at',
+      stock_transfers: 'id, date, itemId, fromGodownId, toGodownId, updated_at',
+      bom_recipes: 'id, name, finishedItemId, updated_at',
+      production_runs: 'id, date, bomId, updated_at',
+      employees: 'id, name, wageBasis, updated_at',
+      salary_slips: 'id, month, date, employeeId, updated_at',
+      tds_entries: 'id, date, partyId, section, updated_at',
+      reminders: 'id, dueDate, completed, updated_at',
+      settings: 'id, updated_at',
+    });
   }
 }
 
@@ -128,16 +220,43 @@ export async function recordSyncEnvelope<T extends { id: string }>(
   isDeleted = false,
   syncStatus: 'pending' | 'synced' = 'pending'
 ): Promise<SyncEnvelope<T>> {
+  const now = Date.now();
+  const deviceId = getOrCreateDeviceId();
+  const userId = getCachedGoogleProfileSync()?.google_sub || '';
+
   const envelope: SyncEnvelope<T> = {
     id: `${entityType}:${payload.id}`,
     entity_type: entityType,
-    updated_at: Date.now(),
-    device_id: getOrCreateDeviceId(),
+    entity_id: payload.id,
+    updated_at: now,
+    device_id: deviceId,
+    user_id: userId,
     is_deleted: isDeleted,
     payload,
     sync_status: syncStatus,
   };
   await db.sync_events.put(envelope as unknown as SyncEnvelope);
+
+  if (syncStatus === 'pending') {
+    const outboxRec: SyncOutboxRecord<T> = {
+      id: generateId('out'),
+      entity_type: entityType,
+      entity_id: payload.id,
+      updated_at: now,
+      device_id: deviceId,
+      user_id: userId,
+      is_deleted: isDeleted,
+      payload,
+      sync_status: 'pending',
+    };
+    // Append immutable delta to sync_outbox outside the caller's scoped transaction
+    void Dexie.ignoreTransaction(() =>
+      db.sync_outbox.put(outboxRec as unknown as SyncOutboxRecord)
+    ).then(() => {
+      notifyLocalWrite(outboxRec as unknown as SyncOutboxRecord);
+    });
+  }
+
   return envelope;
 }
 
@@ -754,8 +873,12 @@ export async function wipeTransferredPendingEvents(eventIds: string[]): Promise<
   return count;
 }
 
-export async function applyIncomingEnvelopes(envelopes: SyncEnvelope[]): Promise<number> {
+export async function applyIncomingEnvelopesDetailed(
+  envelopes: SyncEnvelope[]
+): Promise<{ applied: number; conflictsResolved: number }> {
   let applied = 0;
+  let conflictsResolved = 0;
+
   await db.transaction(
     'rw',
     [
@@ -778,10 +901,33 @@ export async function applyIncomingEnvelopes(envelopes: SyncEnvelope[]): Promise
     ],
     async () => {
       for (const ev of envelopes) {
+        if (!ev || !ev.id || !ev.entity_type || !ev.payload || typeof ev.payload !== 'object') {
+          continue;
+        }
         const existing = await db.sync_events.get(ev.id);
-        if (existing && existing.updated_at >= ev.updated_at) continue;
+        if (existing) {
+          // Deterministic Last-Write-Wins (UTC updated_at with device_id tie-break)
+          if (existing.updated_at > ev.updated_at) {
+            conflictsResolved++;
+            continue;
+          }
+          if (existing.updated_at === ev.updated_at) {
+            if ((existing.device_id || '') >= (ev.device_id || '')) {
+              continue;
+            }
+            conflictsResolved++;
+          } else {
+            conflictsResolved++;
+          }
+        }
 
-        await db.sync_events.put({ ...ev, sync_status: 'synced' });
+        const normalizedEnv: SyncEnvelope = {
+          ...ev,
+          entity_id: ev.entity_id || String((ev.payload as Record<string, unknown>).id || ev.id.split(':')[1] || ''),
+          sync_status: 'synced',
+        };
+
+        await db.sync_events.put(normalizedEnv);
         const payload = ev.payload as Record<string, unknown>;
         switch (ev.entity_type) {
           case 'party':
@@ -834,11 +980,103 @@ export async function applyIncomingEnvelopes(envelopes: SyncEnvelope[]): Promise
       }
     }
   );
+  return { applied, conflictsResolved };
+}
+
+export async function applyIncomingEnvelopes(envelopes: SyncEnvelope[]): Promise<number> {
+  const { applied } = await applyIncomingEnvelopesDetailed(envelopes);
   return applied;
 }
 
 export async function markAllEventsSynced(): Promise<void> {
-  const pending = await db.sync_events.where('sync_status').equals('pending').toArray();
-  if (pending.length === 0) return;
-  await db.sync_events.bulkPut(pending.map((e) => ({ ...e, sync_status: 'synced' })));
+  await db.transaction('rw', [db.sync_events, db.sync_outbox], async () => {
+    const pending = await db.sync_events.where('sync_status').equals('pending').toArray();
+    if (pending.length > 0) {
+      await db.sync_events.bulkPut(pending.map((e) => ({ ...e, sync_status: 'synced' })));
+    }
+    const pendingOut = await db.sync_outbox.where('sync_status').equals('pending').toArray();
+    if (pendingOut.length > 0) {
+      await db.sync_outbox.bulkPut(pendingOut.map((o) => ({ ...o, sync_status: 'synced' })));
+    }
+  });
+}
+
+export async function getSyncMeta(): Promise<SyncMetadata> {
+  const existing = await db.sync_meta.get('default');
+  if (existing) return existing;
+  const fresh: SyncMetadata = {
+    id: 'default',
+    last_pulled_at: 0,
+    last_pushed_at: 0,
+    synced_file_ids: [],
+    cached_profile: getCachedGoogleProfileSync(),
+    updated_at: Date.now(),
+  };
+  await db.sync_meta.put(fresh);
+  return fresh;
+}
+
+export async function updateSyncMeta(patch: Partial<SyncMetadata>): Promise<SyncMetadata> {
+  const current = await getSyncMeta();
+  const next: SyncMetadata = {
+    ...current,
+    ...patch,
+    id: 'default',
+    updated_at: Date.now(),
+  };
+  await db.sync_meta.put(next);
+  if ('cached_profile' in patch) {
+    setCachedGoogleProfileSync(next.cached_profile);
+  }
+  return next;
+}
+
+export async function appendSyncLog(entry: Omit<SyncLogEntry, 'id'>): Promise<void> {
+  const log: SyncLogEntry = { ...entry, id: generateId('slog') };
+  await db.sync_logs.put(log);
+  // Keep log table compact (latest 80 entries)
+  const count = await db.sync_logs.count();
+  if (count > 80) {
+    const oldest = await db.sync_logs.orderBy('timestamp').limit(count - 80).primaryKeys();
+    await db.sync_logs.bulkDelete(oldest);
+  }
+}
+
+export async function getPendingOutboxRecords(): Promise<SyncOutboxRecord[]> {
+  return db.sync_outbox.where('sync_status').equals('pending').sortBy('updated_at');
+}
+
+export async function markOutboxRecordsSynced(outboxIds: string[], envelopeKeys: string[]): Promise<void> {
+  await db.transaction('rw', [db.sync_outbox, db.sync_events], async () => {
+    if (outboxIds.length > 0) {
+      const rows = await db.sync_outbox.bulkGet(outboxIds);
+      const valid = rows.filter((r): r is SyncOutboxRecord => Boolean(r));
+      if (valid.length > 0) {
+        await db.sync_outbox.bulkPut(valid.map((r) => ({ ...r, sync_status: 'synced' })));
+      }
+    }
+    if (envelopeKeys.length > 0) {
+      const envs = await db.sync_events.bulkGet(envelopeKeys);
+      const validEnvs = envs.filter((e): e is SyncEnvelope => Boolean(e));
+      if (validEnvs.length > 0) {
+        await db.sync_events.bulkPut(validEnvs.map((e) => ({ ...e, sync_status: 'synced' })));
+      }
+    }
+  });
+}
+
+export async function attachUserIdToPendingRecords(userId: string): Promise<void> {
+  if (!userId) return;
+  await db.transaction('rw', [db.sync_outbox, db.sync_events], async () => {
+    const out = await db.sync_outbox.where('sync_status').equals('pending').toArray();
+    const needsOut = out.filter((r) => !r.user_id);
+    if (needsOut.length > 0) {
+      await db.sync_outbox.bulkPut(needsOut.map((r) => ({ ...r, user_id: userId })));
+    }
+    const envs = await db.sync_events.where('sync_status').equals('pending').toArray();
+    const needsEnv = envs.filter((e) => !e.user_id);
+    if (needsEnv.length > 0) {
+      await db.sync_events.bulkPut(needsEnv.map((e) => ({ ...e, user_id: userId })));
+    }
+  });
 }

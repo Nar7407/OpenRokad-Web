@@ -98,12 +98,14 @@ export async function initializeSystemDefaults(): Promise<void> {
     ],
     deviceId,
     syncConfig: {
-      provider: 'none',
+      provider: 'google_drive',
       endpointUrl: '',
       apiKeyOrToken: '',
       lanPeerUrl: '',
       lastSyncedAt: null,
       autoBackupOnExit: true,
+      autoSyncEnabled: true,
+      realtimeEnabled: true,
     },
     updated_at: now,
   };

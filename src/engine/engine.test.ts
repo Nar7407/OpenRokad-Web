@@ -757,4 +757,137 @@ test('EZY Rokad Audit Upgrade: Uchanti double-entry settlement, Last 3 Deals, Sm
   assert.ok(wa.includes('https://wa.me/919829012345?text=Hello%20Takada'));
 });
 
+test('Auto-Sync Engine: deterministic LWW device_id tie-break, Drive delta parsing, user_id isolation & URL validation', async () => {
+  const {
+    buildDriveDeltaFileName,
+    isIncomingEnvelopeNewer,
+    mergeSyncEnvelopes,
+    outboxRecordToEnvelope,
+    parseDeltaBatchPayload,
+    validateHttpEndpointUrl,
+  } = await import('./syncAdapters');
+
+  // 1. Deterministic LWW with exact timestamp tie-break by device_id
+  assert.equal(
+    isIncomingEnvelopeNewer(
+      { updated_at: 5000, device_id: 'ANDROID-01' },
+      { updated_at: 5000, device_id: 'PC-99' }
+    ),
+    true // 'PC-99' > 'ANDROID-01'
+  );
+  assert.equal(
+    isIncomingEnvelopeNewer(
+      { updated_at: 5000, device_id: 'PC-99' },
+      { updated_at: 5000, device_id: 'ANDROID-01' }
+    ),
+    false
+  );
+
+  const tiedMerge = mergeSyncEnvelopes(
+    [
+      {
+        id: 'party:p1',
+        entity_type: 'party',
+        entity_id: 'p1',
+        updated_at: 5000,
+        device_id: 'ANDROID-01',
+        user_id: 'sub_123',
+        is_deleted: false,
+        payload: { id: 'p1', name: 'Old Name' },
+        sync_status: 'synced',
+      },
+    ],
+    [
+      {
+        id: 'party:p1',
+        entity_type: 'party',
+        entity_id: 'p1',
+        updated_at: 5000,
+        device_id: 'PC-99',
+        user_id: 'sub_123',
+        is_deleted: false,
+        payload: { id: 'p1', name: 'Winning Tie Name' },
+        sync_status: 'synced',
+      },
+    ]
+  );
+  assert.equal(tiedMerge.toApplyLocally.length, 1);
+  assert.equal(tiedMerge.conflictsResolved, 1);
+  assert.equal(tiedMerge.toApplyLocally[0].payload.name, 'Winning Tie Name');
+
+  // 2. Drive delta filename & outbox conversion
+  const fname = buildDriveDeltaFileName('PC-SHOP 01!', 1733900000000);
+  assert.equal(fname, 'delta_PC-SHOP01_1733900000000.json');
+
+  const env = outboxRecordToEnvelope({
+    id: 'out_1',
+    entity_type: 'rokad',
+    entity_id: 'rkd_1',
+    updated_at: 1733900000001,
+    device_id: 'PC-01',
+    user_id: 'sub_abc',
+    is_deleted: false,
+    payload: { id: 'rkd_1', cashAmount: 500 },
+    sync_status: 'pending',
+  });
+  assert.equal(env.id, 'rokad:rkd_1');
+  assert.equal(env.user_id, 'sub_abc');
+
+  // 3. Parse Drive batch enforcing user_id isolation & valid entity_type
+  const parsed = parseDeltaBatchPayload(
+    {
+      format: 'openrokad_delta_v1',
+      device_id: 'ANDROID-02',
+      user_id: 'sub_abc',
+      created_at: 1733900000002,
+      count: 3,
+      deltas: [
+        {
+          id: 'out_ok',
+          entity_type: 'party',
+          entity_id: 'p_ok',
+          updated_at: 1000,
+          device_id: 'ANDROID-02',
+          user_id: 'sub_abc',
+          is_deleted: false,
+          payload: { id: 'p_ok', name: 'Valid' },
+          sync_status: 'pending',
+        },
+        {
+          id: 'out_other_user',
+          entity_type: 'party',
+          entity_id: 'p_wrong',
+          updated_at: 1000,
+          device_id: 'ANDROID-99',
+          user_id: 'sub_OTHER_USER',
+          is_deleted: false,
+          payload: { id: 'p_wrong', name: 'Should Be Filtered' },
+          sync_status: 'pending',
+        },
+        {
+          id: 'out_bad_type',
+          entity_type: 'malicious_table',
+          entity_id: 'x1',
+          updated_at: 1000,
+          device_id: 'ANDROID-02',
+          user_id: 'sub_abc',
+          is_deleted: false,
+          payload: { id: 'x1' },
+          sync_status: 'pending',
+        },
+      ],
+    },
+    'sub_abc'
+  );
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].entity_id, 'p_ok');
+
+  // 4. Endpoint URL validation blocks unsafe schemes
+  assert.equal(validateHttpEndpointUrl('https://pb.myshop.in///'), 'https://pb.myshop.in');
+  assert.equal(validateHttpEndpointUrl('http://192.168.1.42:8787'), 'http://192.168.1.42:8787');
+  assert.equal(validateHttpEndpointUrl('javascript:alert(1)'), null);
+  assert.equal(validateHttpEndpointUrl('file:///etc/passwd'), null);
+});
+
+
 

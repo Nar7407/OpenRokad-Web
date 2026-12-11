@@ -27,11 +27,64 @@ export type SyncEntityType =
 export interface SyncEnvelope<T = Record<string, unknown>> {
   id: string;
   entity_type: SyncEntityType;
-  updated_at: number; // Epoch ms (LWW conflict resolution)
+  entity_id?: string;
+  updated_at: number; // Epoch ms UTC (LWW conflict resolution)
   device_id: string;
+  user_id?: string; // Google `sub` / Firebase UID for multi-device account scoping
   is_deleted: boolean;
   payload: T;
   sync_status?: 'pending' | 'synced';
+}
+
+/**
+ * Immutable outbox record written on every create/edit/soft-delete for continuous background sync.
+ * Identical schema across Web (Dexie.js) and Android (Room SQLite).
+ */
+export interface SyncOutboxRecord<T = Record<string, unknown>> {
+  id: string;
+  entity_type: SyncEntityType;
+  entity_id: string;
+  updated_at: number;
+  device_id: string;
+  user_id: string;
+  is_deleted: boolean;
+  payload: T;
+  sync_status: 'pending' | 'synced';
+}
+
+/**
+ * Non-secret cached Google identity persisted offline in IndexedDB/localStorage.
+ * Access tokens are NEVER stored here (kept strictly in JS memory).
+ */
+export interface GoogleUserProfile {
+  google_sub: string;
+  email: string;
+  name: string;
+  avatar_url: string;
+  signed_in_at: number;
+  last_token_issued_at?: number;
+}
+
+export interface SyncLogEntry {
+  id: string;
+  timestamp: number;
+  provider: SyncConfig['provider'];
+  direction: 'push' | 'pull' | 'bidirectional';
+  pushed: number;
+  pulled: number;
+  conflicts: number;
+  status: 'ok' | 'offline' | 'error';
+  message: string;
+}
+
+export interface SyncMetadata {
+  id: 'default';
+  last_pulled_at: number;
+  last_pushed_at: number;
+  synced_file_ids: string[];
+  manifest_file_id?: string;
+  cached_profile: GoogleUserProfile | null;
+  updated_at: number;
 }
 
 export type PartyRole = 'customer' | 'supplier' | 'both' | 'expense_ledger' | 'bank';
@@ -446,12 +499,14 @@ export interface CompanyFirm {
 }
 
 export interface SyncConfig {
-  provider: 'none' | 'pocketbase' | 'supabase' | 'lan_peer';
+  provider: 'google_drive' | 'supabase' | 'pocketbase' | 'lan_peer' | 'none';
   endpointUrl: string;
   apiKeyOrToken: string;
   lanPeerUrl: string;
   lastSyncedAt: number | null;
   autoBackupOnExit: boolean;
+  autoSyncEnabled?: boolean;
+  realtimeEnabled?: boolean;
 }
 
 export interface CompanySettings {
