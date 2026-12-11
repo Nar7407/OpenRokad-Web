@@ -24,13 +24,62 @@ export type SyncEntityType =
  * Enables seamless offline-first sync via PocketBase, Supabase, LAN peer sync,
  * Pen-Drive delta merge, or encrypted JSON/SQLite backup files.
  */
+export type ShopRole = 'OWNER' | 'MANAGER' | 'ACCOUNTANT' | 'COUNTER_OPERATOR';
+
+export interface ShopMemberPermissions {
+  canCreateBills: boolean;
+  canEditBills: boolean;
+  canDeleteBills: boolean;
+  canGiveDiscount: boolean;
+  canEditPurchaseRate: boolean;
+  canViewGST: boolean;
+  canViewProfit: boolean;
+  canViewRokad: boolean;
+  canManageStock: boolean;
+  canManageParties: boolean;
+  canViewStaff: boolean;
+  canManageStaff: boolean;
+}
+
+export interface ShopMembership {
+  member_id: string;
+  shop_id: string;
+  shop_name: string;
+  gstin?: string;
+  financial_year?: string;
+  user_id?: string;
+  email: string;
+  display_name: string;
+  role: ShopRole;
+  device_prefix: string;
+  permissions: ShopMemberPermissions;
+  is_active: boolean;
+  joined_at?: string;
+}
+
+export interface ShopInviteCode {
+  id: string;
+  shop_id: string;
+  code: string; // 6-char uppercase code
+  role: Exclude<ShopRole, 'OWNER'>;
+  label: string;
+  single_use: boolean;
+  used_count: number;
+  is_active: boolean;
+  created_by_email: string;
+  created_at: string;
+}
+
 export interface SyncEnvelope<T = Record<string, unknown>> {
   id: string;
+  shop_id?: string;
   entity_type: SyncEntityType;
   entity_id?: string;
   updated_at: number; // Epoch ms UTC (LWW conflict resolution)
   device_id: string;
-  user_id?: string; // Google `sub` / Firebase UID for multi-device account scoping
+  user_id?: string; // Auth UID for account scoping
+  actor_email?: string;
+  actor_role?: ShopRole;
   is_deleted: boolean;
   payload: T;
   sync_status?: 'pending' | 'synced';
@@ -42,11 +91,14 @@ export interface SyncEnvelope<T = Record<string, unknown>> {
  */
 export interface SyncOutboxRecord<T = Record<string, unknown>> {
   id: string;
+  shop_id?: string;
   entity_type: SyncEntityType;
   entity_id: string;
   updated_at: number;
   device_id: string;
   user_id: string;
+  actor_email?: string;
+  actor_role?: ShopRole;
   is_deleted: boolean;
   payload: T;
   sync_status: 'pending' | 'synced';
@@ -54,7 +106,6 @@ export interface SyncOutboxRecord<T = Record<string, unknown>> {
 
 /**
  * Non-secret cached Google identity persisted offline in IndexedDB/localStorage.
- * Access tokens are NEVER stored here (kept strictly in JS memory).
  */
 export interface GoogleUserProfile {
   google_sub: string;
@@ -84,6 +135,7 @@ export interface SyncMetadata {
   synced_file_ids: string[];
   manifest_file_id?: string;
   cached_profile: GoogleUserProfile | null;
+  active_membership?: ShopMembership | null;
   updated_at: number;
 }
 
@@ -119,6 +171,8 @@ export interface Party {
   openingBalance: number; // Positive = Lena (Receivable), Negative = Dena (Payable)
   defaultDiscountExpr?: string;
   specialRates?: PartySpecialRate[];
+  actor_email?: string;
+  actor_role?: ShopRole;
   is_deleted?: boolean;
   updated_at: number;
 }
@@ -280,6 +334,9 @@ export interface Invoice {
   distanceKm?: number;
   attachments?: VoucherAttachment[];
   notes: string;
+  actor_email?: string;
+  actor_role?: ShopRole;
+  device_prefix?: string;
   is_deleted?: boolean;
   updated_at: number;
 }
@@ -304,6 +361,9 @@ export interface RokadEntry {
   narration: string;
   linkedInvoiceId?: string;
   attachments?: VoucherAttachment[];
+  actor_email?: string;
+  actor_role?: ShopRole;
+  device_prefix?: string;
   is_deleted?: boolean;
   updated_at: number;
 }
@@ -479,13 +539,16 @@ export interface JournalEntry {
 export interface UserRoleProfile {
   id: string;
   name: string;
-  role: 'Owner' | 'Munim (Accountant)' | 'Counter Operator' | 'Auditor (Read-Only)';
+  role: 'Owner' | 'Manager' | 'Munim (Accountant)' | 'Counter Operator' | 'Auditor (Read-Only)';
+  shopRole?: ShopRole;
+  email?: string;
   pin: string;
   canCreate: boolean;
   canEdit: boolean;
   canDelete: boolean;
   canViewReports: boolean;
   canManageSettings: boolean;
+  permissions?: ShopMemberPermissions;
 }
 
 export interface CompanyFirm {
@@ -499,7 +562,7 @@ export interface CompanyFirm {
 }
 
 export interface SyncConfig {
-  provider: 'google_drive' | 'supabase' | 'pocketbase' | 'lan_peer' | 'none';
+  provider: 'supabase' | 'pocketbase' | 'lan_peer' | 'none';
   endpointUrl: string;
   apiKeyOrToken: string;
   lanPeerUrl: string;
@@ -530,6 +593,7 @@ export interface CompanySettings {
   purchasePrefix: string;
   estimatePrefix: string;
   challanPrefix: string;
+  deviceVoucherPrefix?: string; // e.g. OWN-, ACC-, C1-, C2-
   language: Language;
   notation: AccountingNotation;
   freezeDate: string; // Lock entries on or before this date (YYYY-MM-DD or '')

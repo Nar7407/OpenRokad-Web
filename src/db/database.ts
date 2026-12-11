@@ -12,6 +12,9 @@ import type {
   ProductionRun,
   RokadEntry,
   SalarySlip,
+  ShopInviteCode,
+  ShopMembership,
+  ShopRole,
   StockTransfer,
   SyncEntityType,
   SyncEnvelope,
@@ -27,6 +30,7 @@ import { round3 } from '../engine/talpati';
 
 const DEVICE_ID_KEY = 'khatapanna_device_id';
 const PROFILE_CACHE_KEY = 'khatapanna_google_profile_v1';
+const MEMBERSHIP_CACHE_KEY = 'khatapanna_shop_membership_v1';
 
 // Lightweight pub/sub for automatic debounced background sync on every local mutation
 type LocalWriteListener = (record: SyncOutboxRecord) => void;
@@ -91,6 +95,32 @@ export function setCachedGoogleProfileSync(profile: GoogleUserProfile | null): v
   }
 }
 
+export function getCachedMembershipSync(): ShopMembership | null {
+  try {
+    const raw = localStorage.getItem(MEMBERSHIP_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ShopMembership>;
+    if (!parsed || typeof parsed.shop_id !== 'string' || typeof parsed.role !== 'string') {
+      return null;
+    }
+    return parsed as ShopMembership;
+  } catch {
+    return null;
+  }
+}
+
+export function setCachedMembershipSync(membership: ShopMembership | null): void {
+  try {
+    if (!membership) {
+      localStorage.removeItem(MEMBERSHIP_CACHE_KEY);
+    } else {
+      localStorage.setItem(MEMBERSHIP_CACHE_KEY, JSON.stringify(membership));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export function getOrCreateDeviceId(): string {
   try {
     const existing = localStorage.getItem(DEVICE_ID_KEY);
@@ -115,6 +145,8 @@ export class KhataPannaDB extends Dexie {
   sync_outbox!: Table<SyncOutboxRecord, string>;
   sync_meta!: Table<SyncMetadata, string>;
   sync_logs!: Table<SyncLogEntry, string>;
+  staff_members!: Table<ShopMembership, string>;
+  invite_codes!: Table<ShopInviteCode, string>;
   parties!: Table<Party, string>;
   items!: Table<InventoryItem, string>;
   godowns!: Table<Godown, string>;
@@ -199,6 +231,29 @@ export class KhataPannaDB extends Dexie {
       reminders: 'id, dueDate, completed, updated_at',
       settings: 'id, updated_at',
     });
+    this.version(5).stores({
+      sync_events: 'id, shop_id, entity_type, entity_id, updated_at, device_id, user_id, is_deleted, sync_status',
+      sync_outbox: 'id, shop_id, entity_type, entity_id, updated_at, device_id, user_id, is_deleted, sync_status',
+      sync_meta: 'id, updated_at',
+      sync_logs: 'id, timestamp, status',
+      staff_members: 'member_id, shop_id, email, role, is_active',
+      invite_codes: 'id, shop_id, code, role, is_active',
+      parties: 'id, name, alias, role, gstin, city, area, updated_at',
+      items: 'id, name, barcode, hsnCode, category, itemGroup, updated_at',
+      godowns: 'id, name, updated_at',
+      invoices: 'id, invoiceNo, type, date, partyId, updated_at',
+      rokad_entries: 'id, date, side, partyId, linkedInvoiceId, updated_at',
+      holayti_entries: 'id, date, side, head, updated_at',
+      uchanti_entries: 'id, date, holderName, status, updated_at',
+      stock_transfers: 'id, date, itemId, fromGodownId, toGodownId, updated_at',
+      bom_recipes: 'id, name, finishedItemId, updated_at',
+      production_runs: 'id, date, bomId, updated_at',
+      employees: 'id, name, wageBasis, updated_at',
+      salary_slips: 'id, month, date, employeeId, updated_at',
+      tds_entries: 'id, date, partyId, section, updated_at',
+      reminders: 'id, dueDate, completed, updated_at',
+      settings: 'id, updated_at',
+    });
   }
 }
 
@@ -222,15 +277,31 @@ export async function recordSyncEnvelope<T extends { id: string }>(
 ): Promise<SyncEnvelope<T>> {
   const now = Date.now();
   const deviceId = getOrCreateDeviceId();
-  const userId = getCachedGoogleProfileSync()?.google_sub || '';
+  const cachedProfile = getCachedGoogleProfileSync();
+  const cachedMembership = getCachedMembershipSync();
+  const userId = cachedProfile?.google_sub || '';
+  const shopId = cachedMembership?.shop_id || '';
+  const payloadObj = payload as unknown as Record<string, unknown>;
+  const actorEmail =
+    (typeof payloadObj.actor_email === 'string' && payloadObj.actor_email) ||
+    cachedMembership?.email ||
+    cachedProfile?.email ||
+    '';
+  const actorRole: ShopRole =
+    (payloadObj.actor_role as ShopRole | undefined) ||
+    cachedMembership?.role ||
+    'OWNER';
 
   const envelope: SyncEnvelope<T> = {
     id: `${entityType}:${payload.id}`,
+    shop_id: shopId || undefined,
     entity_type: entityType,
     entity_id: payload.id,
     updated_at: now,
     device_id: deviceId,
     user_id: userId,
+    actor_email: actorEmail,
+    actor_role: actorRole,
     is_deleted: isDeleted,
     payload,
     sync_status: syncStatus,
@@ -240,11 +311,14 @@ export async function recordSyncEnvelope<T extends { id: string }>(
   if (syncStatus === 'pending') {
     const outboxRec: SyncOutboxRecord<T> = {
       id: generateId('out'),
+      shop_id: shopId || undefined,
       entity_type: entityType,
       entity_id: payload.id,
       updated_at: now,
       device_id: deviceId,
       user_id: userId,
+      actor_email: actorEmail,
+      actor_role: actorRole,
       is_deleted: isDeleted,
       payload,
       sync_status: 'pending',
@@ -261,7 +335,14 @@ export async function recordSyncEnvelope<T extends { id: string }>(
 }
 
 export async function saveParty(party: Party): Promise<void> {
-  const stamped = { ...party, updated_at: Date.now() };
+  const mem = getCachedMembershipSync();
+  const prof = getCachedGoogleProfileSync();
+  const stamped: Party = {
+    ...party,
+    actor_email: party.actor_email || mem?.email || prof?.email || undefined,
+    actor_role: party.actor_role || mem?.role || undefined,
+    updated_at: Date.now(),
+  };
   await db.transaction('rw', db.parties, db.sync_events, async () => {
     await db.parties.put(stamped);
     await recordSyncEnvelope('party', stamped, Boolean(stamped.is_deleted));
@@ -305,7 +386,15 @@ export async function saveSettings(settings: CompanySettings): Promise<void> {
 
 export async function saveRokadEntry(entry: RokadEntry): Promise<void> {
   await assertNotFrozen(entry.date);
-  const stamped = { ...entry, updated_at: Date.now() };
+  const mem = getCachedMembershipSync();
+  const prof = getCachedGoogleProfileSync();
+  const stamped: RokadEntry = {
+    ...entry,
+    actor_email: entry.actor_email || mem?.email || prof?.email || undefined,
+    actor_role: entry.actor_role || mem?.role || undefined,
+    device_prefix: entry.device_prefix || mem?.device_prefix || undefined,
+    updated_at: Date.now(),
+  };
   await db.transaction('rw', db.rokad_entries, db.sync_events, async () => {
     await db.rokad_entries.put(stamped);
     await recordSyncEnvelope('rokad', stamped, Boolean(stamped.is_deleted));
@@ -685,7 +774,15 @@ export async function transferRokadDayEntries(
 
 export async function saveInvoiceWithStockAndRokad(invoice: Invoice): Promise<void> {
   await assertNotFrozen(invoice.date);
-  const stamped: Invoice = { ...invoice, updated_at: Date.now() };
+  const mem = getCachedMembershipSync();
+  const prof = getCachedGoogleProfileSync();
+  const stamped: Invoice = {
+    ...invoice,
+    actor_email: invoice.actor_email || mem?.email || prof?.email || undefined,
+    actor_role: invoice.actor_role || mem?.role || undefined,
+    device_prefix: invoice.device_prefix || mem?.device_prefix || undefined,
+    updated_at: Date.now(),
+  };
 
   await db.transaction(
     'rw',
@@ -757,6 +854,9 @@ export async function saveInvoiceWithStockAndRokad(invoice: Invoice): Promise<vo
           paymentChannel: stamped.paymentMode,
           narration: `Against ${stamped.type === 'sale' ? 'Bill' : 'Purchase'} #${stamped.invoiceNo}`,
           linkedInvoiceId: stamped.id,
+          actor_email: stamped.actor_email,
+          actor_role: stamped.actor_role,
+          device_prefix: stamped.device_prefix,
           updated_at: Date.now(),
         };
         await db.rokad_entries.put(rokadRow);
@@ -1028,6 +1128,9 @@ export async function updateSyncMeta(patch: Partial<SyncMetadata>): Promise<Sync
   if ('cached_profile' in patch) {
     setCachedGoogleProfileSync(next.cached_profile);
   }
+  if ('active_membership' in patch) {
+    setCachedMembershipSync(next.active_membership ?? null);
+  }
   return next;
 }
 
@@ -1065,18 +1168,39 @@ export async function markOutboxRecordsSynced(outboxIds: string[], envelopeKeys:
   });
 }
 
-export async function attachUserIdToPendingRecords(userId: string): Promise<void> {
-  if (!userId) return;
+export async function attachUserIdToPendingRecords(
+  userId: string,
+  shopId?: string,
+  actorEmail?: string,
+  actorRole?: ShopRole
+): Promise<void> {
+  if (!userId && !shopId) return;
   await db.transaction('rw', [db.sync_outbox, db.sync_events], async () => {
     const out = await db.sync_outbox.where('sync_status').equals('pending').toArray();
-    const needsOut = out.filter((r) => !r.user_id);
+    const needsOut = out.filter((r) => (!r.user_id && userId) || (!r.shop_id && shopId));
     if (needsOut.length > 0) {
-      await db.sync_outbox.bulkPut(needsOut.map((r) => ({ ...r, user_id: userId })));
+      await db.sync_outbox.bulkPut(
+        needsOut.map((r) => ({
+          ...r,
+          user_id: r.user_id || userId,
+          shop_id: r.shop_id || shopId,
+          actor_email: r.actor_email || actorEmail,
+          actor_role: r.actor_role || actorRole,
+        }))
+      );
     }
     const envs = await db.sync_events.where('sync_status').equals('pending').toArray();
-    const needsEnv = envs.filter((e) => !e.user_id);
+    const needsEnv = envs.filter((e) => (!e.user_id && userId) || (!e.shop_id && shopId));
     if (needsEnv.length > 0) {
-      await db.sync_events.bulkPut(needsEnv.map((e) => ({ ...e, user_id: userId })));
+      await db.sync_events.bulkPut(
+        needsEnv.map((e) => ({
+          ...e,
+          user_id: e.user_id || userId,
+          shop_id: e.shop_id || shopId,
+          actor_email: e.actor_email || actorEmail,
+          actor_role: e.actor_role || actorRole,
+        }))
+      );
     }
   });
 }

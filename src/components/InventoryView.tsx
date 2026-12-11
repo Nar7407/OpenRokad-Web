@@ -19,6 +19,7 @@ import type {
   InventoryItem,
   Language,
   ProductionRun,
+  ShopMemberPermissions,
   StockTransfer,
 } from '../types/models';
 import { computeStockValuation } from '../engine/accounting';
@@ -40,6 +41,7 @@ interface InventoryViewProps {
   transfers: StockTransfer[];
   bomRecipes: BomRecipe[];
   productionRuns: ProductionRun[];
+  permissions?: ShopMemberPermissions;
 }
 
 export const InventoryView: React.FC<InventoryViewProps> = ({
@@ -49,7 +51,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   transfers,
   bomRecipes,
   productionRuns,
+  permissions,
 }) => {
+  const canManageStock = permissions?.canManageStock !== false && permissions?.canEditPurchaseRate !== false;
   const activeItems = useMemo(() => items.filter((i) => !i.is_deleted), [items]);
   const activeGodowns = useMemo(() => godowns.filter((g) => !g.is_deleted), [godowns]);
   const defaultGodownId =
@@ -255,19 +259,30 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           <div className="inline-flex border border-[#CBD5E1] rounded overflow-hidden bg-slate-100" role="tablist">
             {(
               [
-                ['stock', 'Stock Register'],
-                ['bulk_editor', 'Bulk Multi-Edit'],
-                ['bom_production', 'Auto Production (BOM)'],
+                ['stock', 'Stock Register', true],
+                ['bulk_editor', 'Bulk Multi-Edit', canManageStock],
+                ['bom_production', 'Auto Production (BOM)', canManageStock],
               ] as const
-            ).map(([k, lbl]) => (
+            ).map(([k, lbl, allowed]) => (
               <button
                 key={k}
                 type="button"
                 role="tab"
                 aria-selected={subTab === k}
-                onClick={() => setSubTab(k)}
+                disabled={!allowed}
+                onClick={() => {
+                  if (!allowed) {
+                    setStatusMsg('Rate editing and BOM production are restricted for your role.');
+                    return;
+                  }
+                  setSubTab(k);
+                }}
                 className={`h-[30px] px-2.5 text-xs font-semibold border-r last:border-r-0 border-[#CBD5E1] whitespace-nowrap ${
-                  subTab === k ? 'bg-[#0F172A] text-white' : 'text-slate-700 hover:bg-slate-200'
+                  !allowed
+                    ? 'text-slate-400 bg-slate-100 cursor-not-allowed'
+                    : subTab === k
+                    ? 'bg-[#0F172A] text-white'
+                    : 'text-slate-700 hover:bg-slate-200'
                 }`}
               >
                 {lbl}
@@ -309,47 +324,55 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setShowGodownModal(true)}
-            className="h-[30px] inline-flex items-center gap-1 px-2 text-xs font-medium text-slate-700 bg-white border border-[#CBD5E1] rounded hover:bg-slate-50"
-          >
-            <Warehouse className="w-3.5 h-3.5" />
-            Godown
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setTrItemId(activeItems[0]?.id ?? '');
-              setTrFromGodown(activeGodowns[0]?.id ?? '');
-              setTrToGodown(activeGodowns[1]?.id ?? activeGodowns[0]?.id ?? '');
-              setShowTransferModal(true);
-            }}
-            className="h-[30px] inline-flex items-center gap-1 px-2 text-xs font-medium text-slate-700 bg-white border border-[#CBD5E1] rounded hover:bg-slate-50"
-          >
-            <ArrowLeftRight className="w-3.5 h-3.5" />
-            Transfer
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setMergeSrc(activeItems[0]?.id ?? '');
-              setMergeTgt(activeItems[1]?.id ?? '');
-              setShowMergeModal(true);
-            }}
-            className="h-[30px] inline-flex items-center gap-1 px-2 text-xs font-medium text-slate-700 bg-white border border-[#CBD5E1] rounded hover:bg-slate-50"
-          >
-            <GitMerge className="w-3.5 h-3.5" />
-            Merge
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowItemModal(true)}
-            className="h-[30px] inline-flex items-center gap-1 px-3 text-xs font-semibold text-white bg-[#0F172A] rounded hover:bg-slate-800"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            New Item
-          </button>
+          {!canManageStock ? (
+            <span className="h-[30px] inline-flex items-center px-2.5 text-[11px] font-semibold text-amber-900 bg-amber-50 border border-amber-300 rounded">
+              Stock Check Only (Purchase Rates Locked)
+            </span>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowGodownModal(true)}
+                className="h-[30px] inline-flex items-center gap-1 px-2 text-xs font-medium text-slate-700 bg-white border border-[#CBD5E1] rounded hover:bg-slate-50"
+              >
+                <Warehouse className="w-3.5 h-3.5" />
+                Godown
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTrItemId(activeItems[0]?.id ?? '');
+                  setTrFromGodown(activeGodowns[0]?.id ?? '');
+                  setTrToGodown(activeGodowns[1]?.id ?? activeGodowns[0]?.id ?? '');
+                  setShowTransferModal(true);
+                }}
+                className="h-[30px] inline-flex items-center gap-1 px-2 text-xs font-medium text-slate-700 bg-white border border-[#CBD5E1] rounded hover:bg-slate-50"
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5" />
+                Transfer
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMergeSrc(activeItems[0]?.id ?? '');
+                  setMergeTgt(activeItems[1]?.id ?? '');
+                  setShowMergeModal(true);
+                }}
+                className="h-[30px] inline-flex items-center gap-1 px-2 text-xs font-medium text-slate-700 bg-white border border-[#CBD5E1] rounded hover:bg-slate-50"
+              >
+                <GitMerge className="w-3.5 h-3.5" />
+                Merge
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowItemModal(true)}
+                className="h-[30px] inline-flex items-center gap-1 px-3 text-xs font-semibold text-white bg-[#0F172A] rounded hover:bg-slate-800"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                New Item
+              </button>
+            </>
+          )}
         </div>
       </div>
 

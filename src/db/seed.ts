@@ -1,13 +1,69 @@
 import { db, getOrCreateDeviceId, recordSyncEnvelope } from './database';
-import type { CompanySettings, Godown } from '../types/models';
+import { getDefaultPermissionsForRole } from '../engine/rbac';
+import type { CompanySettings, Godown, UserRoleProfile } from '../types/models';
 
 const LEGACY_DEMO_FIRM_NAME = 'Shree Ganesh Kirana & Vastra Bhandar';
+
+export function buildDefaultLocalUsers(): UserRoleProfile[] {
+  return [
+    {
+      id: 'usr_owner',
+      name: 'Owner (Admin)',
+      role: 'Owner',
+      shopRole: 'OWNER',
+      pin: '1234',
+      canCreate: true,
+      canEdit: true,
+      canDelete: true,
+      canViewReports: true,
+      canManageSettings: true,
+      permissions: getDefaultPermissionsForRole('OWNER'),
+    },
+    {
+      id: 'usr_manager',
+      name: 'Manager',
+      role: 'Manager',
+      shopRole: 'MANAGER',
+      pin: '1111',
+      canCreate: true,
+      canEdit: true,
+      canDelete: false,
+      canViewReports: false,
+      canManageSettings: false,
+      permissions: getDefaultPermissionsForRole('MANAGER'),
+    },
+    {
+      id: 'usr_accountant',
+      name: 'Accountant',
+      role: 'Munim (Accountant)',
+      shopRole: 'ACCOUNTANT',
+      pin: '2222',
+      canCreate: true,
+      canEdit: true,
+      canDelete: false,
+      canViewReports: true,
+      canManageSettings: false,
+      permissions: getDefaultPermissionsForRole('ACCOUNTANT'),
+    },
+    {
+      id: 'usr_counter',
+      name: 'Counter Operator',
+      role: 'Counter Operator',
+      shopRole: 'COUNTER_OPERATOR',
+      pin: '3333',
+      canCreate: true,
+      canEdit: false,
+      canDelete: false,
+      canViewReports: false,
+      canManageSettings: false,
+      permissions: getDefaultPermissionsForRole('COUNTER_OPERATOR'),
+    },
+  ];
+}
 
 /**
  * Initializes essential statutory & system defaults on a clean ₹0.00 ledger.
  * Contains ZERO dummy parties, ZERO mock transactions, and ZERO sample inventory items.
- * If an older preview database with legacy demo data is detected, it wipes those demo records
- * cleanly so the user starts with a genuine ₹0.00 production ledger.
  */
 export async function initializeSystemDefaults(): Promise<void> {
   const existingSettings = await db.settings.get('default');
@@ -18,6 +74,31 @@ export async function initializeSystemDefaults(): Promise<void> {
     existingSettings?.firmName === LEGACY_DEMO_FIRM_NAME;
 
   if (existingSettings && !hasLegacyDemoData && existingSettings.firms && existingSettings.users) {
+    // Gracefully migrate legacy google_drive provider or 3-role arrays to Supabase + 4 roles
+    let dirty = false;
+    const nextSettings: CompanySettings = { ...existingSettings };
+    if ((nextSettings.syncConfig.provider as string) === 'google_drive') {
+      nextSettings.syncConfig = { ...nextSettings.syncConfig, provider: 'supabase' };
+      dirty = true;
+    }
+    if (!nextSettings.users.some((u) => u.shopRole === 'MANAGER' || u.role === 'Manager')) {
+      const defaults = buildDefaultLocalUsers();
+      const existingById = new Map(nextSettings.users.map((u) => [u.id, u]));
+      nextSettings.users = defaults.map((d) => ({
+        ...d,
+        ...(existingById.get(d.id) ?? {}),
+        shopRole: d.shopRole,
+        permissions: existingById.get(d.id)?.permissions ?? d.permissions,
+      }));
+      dirty = true;
+    }
+    if (!nextSettings.deviceVoucherPrefix) {
+      nextSettings.deviceVoucherPrefix = 'OWN-';
+      dirty = true;
+    }
+    if (dirty) {
+      await db.settings.put(nextSettings);
+    }
     return;
   }
 
@@ -55,50 +136,17 @@ export async function initializeSystemDefaults(): Promise<void> {
     purchasePrefix: 'PUR/',
     estimatePrefix: 'EST/',
     challanPrefix: 'DC/',
+    deviceVoucherPrefix: '',
     language: 'en',
     notation: 'mahajani',
     freezeDate: '',
     activeUserId: 'usr_owner',
     requirePinLock: false,
     setupCompleted: false,
-    users: [
-      {
-        id: 'usr_owner',
-        name: 'Owner (Admin)',
-        role: 'Owner',
-        pin: '1234',
-        canCreate: true,
-        canEdit: true,
-        canDelete: true,
-        canViewReports: true,
-        canManageSettings: true,
-      },
-      {
-        id: 'usr_accountant',
-        name: 'Accountant',
-        role: 'Munim (Accountant)',
-        pin: '2222',
-        canCreate: true,
-        canEdit: true,
-        canDelete: false,
-        canViewReports: true,
-        canManageSettings: false,
-      },
-      {
-        id: 'usr_counter',
-        name: 'Counter Operator',
-        role: 'Counter Operator',
-        pin: '3333',
-        canCreate: true,
-        canEdit: false,
-        canDelete: false,
-        canViewReports: false,
-        canManageSettings: false,
-      },
-    ],
+    users: buildDefaultLocalUsers(),
     deviceId,
     syncConfig: {
-      provider: 'google_drive',
+      provider: 'supabase',
       endpointUrl: '',
       apiKeyOrToken: '',
       lanPeerUrl: '',

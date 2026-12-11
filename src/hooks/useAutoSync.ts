@@ -1,23 +1,37 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import type { CompanySettings, GoogleUserProfile, SyncLogEntry } from '../types/models';
-import { db, subscribeToLocalWrites } from '../db/database';
+import { isSupabaseConfigured } from '../config/supabaseClient';
+import type {
+  CompanySettings,
+  GoogleUserProfile,
+  ShopInviteCode,
+  ShopMembership,
+  SyncLogEntry,
+} from '../types/models';
+import { db, setCachedMembershipSync, subscribeToLocalWrites, updateSyncMeta } from '../db/database';
 import {
-  googleSignIn,
-  googleSignOut,
-  hasValidDriveToken,
-  initGoogleAuth,
-} from '../services/googleAuth';
+  createShopAsOwner,
+  fetchShopInviteCodes,
+  fetchShopMembers,
+  initSupabaseAuth,
+  redeemShopInviteCode,
+  signInWithGoogleSupabase,
+  signOutSupabase,
+  subscribeToShopMembersRealtime,
+} from '../services/supabaseAuth';
 import {
   runUnifiedAutoSync,
   subscribeRealtimeCloudSync,
 } from '../services/cloudSyncEngine';
 
-export type SyncVisualState = 'synced' | 'syncing' | 'offline' | 'needs_token' | 'error';
+export type SyncVisualState = 'synced' | 'syncing' | 'offline' | 'error';
 
 export interface AutoSyncController {
+  isSupabaseConfigured: boolean;
   profile: GoogleUserProfile | null;
-  hasDriveToken: boolean;
+  membership: ShopMembership | null;
+  needsShopOnboarding: boolean;
+  onboardingModalOpen: boolean;
   isOnline: boolean;
   isSigningIn: boolean;
   authError: string;
@@ -26,15 +40,23 @@ export interface AutoSyncController {
   lastSyncedAt: number | null;
   lastMessage: string;
   syncLogs: SyncLogEntry[];
+  shopMembers: ShopMembership[];
+  inviteCodes: ShopInviteCode[];
   signIn: () => Promise<void>;
-  reconnectDrive: () => Promise<void>;
   signOut: () => Promise<void>;
   syncNow: () => Promise<void>;
+  createShop: (shopName: string, gstin?: string, financialYear?: string) => Promise<ShopMembership>;
+  joinShopWithCode: (code: string, displayName?: string) => Promise<ShopMembership>;
+  refreshShopTeam: () => Promise<void>;
+  openOnboardingModal: () => void;
+  dismissOnboardingModal: () => void;
 }
 
 export function useAutoSync(settings: CompanySettings | undefined): AutoSyncController {
   const [profile, setProfile] = useState<GoogleUserProfile | null>(null);
-  const [hasDriveToken, setHasDriveToken] = useState<boolean>(hasValidDriveToken());
+  const [membership, setMembership] = useState<ShopMembership | null>(null);
+  const [needsShopOnboarding, setNeedsShopOnboarding] = useState(false);
+  const [onboardingModalOpen, setOnboardingModalOpen] = useState(false);
   const [isOnline, setIsOnline] = useState<boolean>(
     typeof navigator === 'undefined' ? true : navigator.onLine
   );
@@ -44,15 +66,16 @@ export function useAutoSync(settings: CompanySettings | undefined): AutoSyncCont
   const [lastError, setLastError] = useState('');
   const [lastMessage, setLastMessage] = useState('');
 
-  // Keep latest values in refs so debounced timers & intervals never read stale closures
   const settingsRef = useRef<CompanySettings | undefined>(settings);
   const profileRef = useRef<GoogleUserProfile | null>(profile);
+  const membershipRef = useRef<ShopMembership | null>(membership);
   const syncInFlightRef = useRef(false);
   const rerunQueuedRef = useRef(false);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   settingsRef.current = settings;
   profileRef.current = profile;
+  membershipRef.current = membership;
 
   const pendingOutboxCount =
     useLiveQuery(() => db.sync_outbox.where('sync_status').equals('pending').count(), []) ?? 0;
@@ -73,82 +96,131 @@ export function useAutoSync(settings: CompanySettings | undefined): AutoSyncCont
       ? Math.max(syncMeta.last_pushed_at, syncMeta.last_pulled_at)
       : null);
 
-  // Core silent background sync runner with concurrency coalescing
-  const executeSync = useCallback(async (overrideProfile?: GoogleUserProfile | null) => {
-    const activeSettings = settingsRef.current;
-    if (!activeSettings) return;
-    if (activeSettings.syncConfig.provider === 'none') return;
+  const activeShopKey = membership?.shop_id || 'local-offline-shop';
 
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      setIsOnline(false);
-      return;
-    }
+  const shopMembers =
+    useLiveQuery(
+      () => db.staff_members.where('shop_id').equals(activeShopKey).toArray(),
+      [activeShopKey]
+    ) ?? [];
 
-    const activeProfile = overrideProfile !== undefined ? overrideProfile : profileRef.current;
-    if (activeSettings.syncConfig.provider === 'google_drive') {
-      if (!activeProfile) return;
-      if (!hasValidDriveToken()) {
-        setHasDriveToken(false);
-        return;
-      }
-    }
+  const inviteCodes =
+    useLiveQuery(
+      async () => {
+        const list = await db.invite_codes.where('shop_id').equals(activeShopKey).toArray();
+        return list.sort((a, b) => b.created_at.localeCompare(a.created_at));
+      },
+      [activeShopKey]
+    ) ?? [];
 
-    if (syncInFlightRef.current) {
-      rerunQueuedRef.current = true;
-      return;
-    }
-
-    syncInFlightRef.current = true;
-    setIsSyncing(true);
-    setLastError('');
-
-    try {
-      const res = await runUnifiedAutoSync(activeSettings, activeProfile);
-      setLastMessage(res.message);
-      if (res.needsToken) {
-        setHasDriveToken(false);
-      } else if (res.ok) {
-        setHasDriveToken(hasValidDriveToken());
-      } else if (!res.offline) {
-        setLastError(res.message);
-      }
-    } catch (err) {
-      setLastError(err instanceof Error ? err.message : 'Sync failed');
-    } finally {
-      syncInFlightRef.current = false;
-      setIsSyncing(false);
-      if (rerunQueuedRef.current) {
-        rerunQueuedRef.current = false;
-        void executeSync();
-      }
-    }
+  const refreshShopTeam = useCallback(async () => {
+    const sid = membershipRef.current?.shop_id;
+    await Promise.all([
+      fetchShopMembers(sid).catch(() => []),
+      fetchShopInviteCodes(sid).catch(() => []),
+    ]);
   }, []);
 
-  // 1. Offline-resilient Google Auth listener
+  // Core silent background sync runner with concurrency coalescing
+  const executeSync = useCallback(
+    async (
+      overrideProfile?: GoogleUserProfile | null,
+      overrideMembership?: ShopMembership | null
+    ) => {
+      const activeSettings = settingsRef.current;
+      if (!activeSettings) return;
+      if (activeSettings.syncConfig.provider === 'none') return;
+
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setIsOnline(false);
+        return;
+      }
+
+      const activeProfile = overrideProfile !== undefined ? overrideProfile : profileRef.current;
+      const activeMembership =
+        overrideMembership !== undefined ? overrideMembership : membershipRef.current;
+
+      if (
+        activeSettings.syncConfig.provider === 'supabase' &&
+        isSupabaseConfigured &&
+        !activeMembership
+      ) {
+        return;
+      }
+
+      if (
+        activeSettings.syncConfig.provider === 'supabase' &&
+        !isSupabaseConfigured &&
+        !activeSettings.syncConfig.endpointUrl
+      ) {
+        return;
+      }
+
+      if (syncInFlightRef.current) {
+        rerunQueuedRef.current = true;
+        return;
+      }
+
+      syncInFlightRef.current = true;
+      setIsSyncing(true);
+      setLastError('');
+
+      try {
+        const res = await runUnifiedAutoSync(activeSettings, activeProfile, activeMembership);
+        setLastMessage(res.message);
+        if (!res.ok && !res.offline) {
+          setLastError(res.message);
+        }
+      } catch (err) {
+        setLastError(err instanceof Error ? err.message : 'Sync failed');
+      } finally {
+        syncInFlightRef.current = false;
+        setIsSyncing(false);
+        if (rerunQueuedRef.current) {
+          rerunQueuedRef.current = false;
+          void executeSync();
+        }
+      }
+    },
+    []
+  );
+
+  // 1. Offline-resilient Supabase Auth + Shop Membership listener
   useEffect(() => {
-    const unsub = initGoogleAuth({
-      onProfileChange: (nextProfile) => {
+    const unsub = initSupabaseAuth({
+      onSessionState: ({ profile: nextProfile, membership: nextMembership, needsOnboarding, error }) => {
         setProfile(nextProfile);
         profileRef.current = nextProfile;
-      },
-      onTokenChange: (valid) => {
-        setHasDriveToken(valid);
-        if (valid) {
-          void executeSync();
+        setMembership(nextMembership);
+        membershipRef.current = nextMembership;
+        setNeedsShopOnboarding(needsOnboarding);
+        if (needsOnboarding) {
+          setOnboardingModalOpen(true);
+        }
+        if (error) setAuthError(error);
+        if (nextMembership) {
+          void fetchShopMembers(nextMembership.shop_id).catch(() => []);
+          void fetchShopInviteCodes(nextMembership.shop_id).catch(() => []);
+          void executeSync(nextProfile, nextMembership);
         }
       },
     });
     return unsub;
   }, [executeSync]);
 
-  // 2. App Boot trigger (once settings + profile/backend are ready)
+  // 2. App Boot trigger
   useEffect(() => {
     if (!settings) return;
     if (settings.syncConfig.autoSyncEnabled === false) return;
     void executeSync();
-  }, [settings?.syncConfig.provider, settings?.syncConfig.endpointUrl, profile?.google_sub, executeSync]);
+  }, [
+    settings?.syncConfig.provider,
+    settings?.syncConfig.endpointUrl,
+    membership?.shop_id,
+    executeSync,
+  ]);
 
-  // 3. Debounced Write Trigger (1.5s) on every local IndexedDB create/edit/soft-delete
+  // 3. Debounced Write Trigger (1.5s) on every local Dexie mutation
   useEffect(() => {
     const unsub = subscribeToLocalWrites(() => {
       const curSettings = settingsRef.current;
@@ -169,12 +241,13 @@ export function useAutoSync(settings: CompanySettings | undefined): AutoSyncCont
     };
   }, [executeSync]);
 
-  // 4. Network & Focus Recovery + 30-second Background Heartbeat Poll
+  // 4. Network & Focus Recovery + 30s Background Heartbeat Poll
   useEffect(() => {
     const onOnline = () => {
       setIsOnline(true);
       setLastError('');
       void executeSync();
+      void refreshShopTeam();
     };
     const onOffline = () => {
       setIsOnline(false);
@@ -213,103 +286,138 @@ export function useAutoSync(settings: CompanySettings | undefined): AutoSyncCont
       document.removeEventListener('visibilitychange', onVisibility);
       clearInterval(pollInterval);
     };
-  }, [executeSync]);
+  }, [executeSync, refreshShopTeam]);
 
-  // 5. Optional Realtime Cloud Sync (PocketBase SSE / Supabase Realtime WebSocket)
+  // 5. Live Supabase Realtime `postgres_changes` on `sync_events` (filtered by `shop_id`)
   useEffect(() => {
-    if (!settings) return;
-    if (!isOnline) return;
-    const provider = settings.syncConfig.provider;
-    if (provider !== 'pocketbase' && provider !== 'supabase') return;
-    return subscribeRealtimeCloudSync(settings.syncConfig, profile?.google_sub, () => {
-      void executeSync();
+    if (!settings || !isOnline || !membership?.shop_id) return;
+    if (!membership.is_active) return;
+    return subscribeRealtimeCloudSync(settings.syncConfig, membership.shop_id, () => {
+      setLastMessage('Live update received from shop counter');
     });
   }, [
     settings?.syncConfig.provider,
     settings?.syncConfig.endpointUrl,
-    settings?.syncConfig.apiKeyOrToken,
     settings?.syncConfig.realtimeEnabled,
-    profile?.google_sub,
+    membership?.shop_id,
+    membership?.is_active,
     isOnline,
-    executeSync,
   ]);
+
+  // 6. Live Supabase Realtime `postgres_changes` on `shop_members` (instant permission toggles & Revoke Access)
+  useEffect(() => {
+    if (!isOnline || !membership?.shop_id) return;
+    return subscribeToShopMembersRealtime(membership.shop_id, (updatedMember) => {
+      const current = membershipRef.current;
+      if (
+        current &&
+        (updatedMember.member_id === current.member_id ||
+          updatedMember.email.toLowerCase() === current.email.toLowerCase())
+      ) {
+        const merged: ShopMembership = {
+          ...current,
+          role: updatedMember.role,
+          device_prefix: updatedMember.device_prefix || current.device_prefix,
+          permissions: updatedMember.permissions,
+          is_active: updatedMember.is_active,
+        };
+        setMembership(merged);
+        membershipRef.current = merged;
+        setCachedMembershipSync(merged);
+        void updateSyncMeta({ active_membership: merged }).catch(() => undefined);
+      }
+    });
+  }, [membership?.shop_id, isOnline]);
 
   const signIn = useCallback(async () => {
     setAuthError('');
+    if (!isSupabaseConfigured) {
+      // Friendly guidance + allow local shop onboarding without hard crash
+      setAuthError(
+        'Offline Dexie.js mode: Set VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY to activate live Google Sign-In & multi-device sync.'
+      );
+      return;
+    }
     setIsSigningIn(true);
     try {
-      const res = await googleSignIn();
-      setProfile(res.profile);
-      profileRef.current = res.profile;
-      setHasDriveToken(true);
-      // Immediately pull remote deltas & flush local outbox upon login
-      await executeSync(res.profile);
+      await signInWithGoogleSupabase();
     } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : 'Google Sign-In was cancelled or failed.';
-      setAuthError(msg);
-    } finally {
+      setAuthError(err instanceof Error ? err.message : 'Google Sign-In failed.');
       setIsSigningIn(false);
     }
-  }, [executeSync]);
-
-  const reconnectDrive = useCallback(async () => {
-    setAuthError('');
-    setIsSigningIn(true);
-    try {
-      const res = await googleSignIn({ loginHint: profileRef.current?.email });
-      setProfile(res.profile);
-      profileRef.current = res.profile;
-      setHasDriveToken(true);
-      await executeSync(res.profile);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not resume Google Drive sync.';
-      setAuthError(msg);
-    } finally {
-      setIsSigningIn(false);
-    }
-  }, [executeSync]);
+  }, []);
 
   const signOut = useCallback(async () => {
-    await googleSignOut();
+    await signOutSupabase();
     setProfile(null);
     profileRef.current = null;
-    setHasDriveToken(false);
+    setMembership(null);
+    membershipRef.current = null;
+    setNeedsShopOnboarding(false);
+    setOnboardingModalOpen(false);
     setAuthError('');
     setLastError('');
   }, []);
 
+  const createShop = useCallback(
+    async (shopName: string, gstin?: string, financialYear?: string) => {
+      const created = await createShopAsOwner({
+        shopName,
+        gstin,
+        financialYear,
+        profile: profileRef.current,
+      });
+      setMembership(created);
+      membershipRef.current = created;
+      setNeedsShopOnboarding(false);
+      setOnboardingModalOpen(false);
+      await refreshShopTeam();
+      await executeSync(profileRef.current, created);
+      return created;
+    },
+    [executeSync, refreshShopTeam]
+  );
+
+  const joinShopWithCode = useCallback(
+    async (code: string, displayName?: string) => {
+      const joined = await redeemShopInviteCode({
+        code,
+        displayName,
+        profile: profileRef.current,
+      });
+      setMembership(joined);
+      membershipRef.current = joined;
+      setNeedsShopOnboarding(false);
+      setOnboardingModalOpen(false);
+      await refreshShopTeam();
+      await executeSync(profileRef.current, joined);
+      return joined;
+    },
+    [executeSync, refreshShopTeam]
+  );
+
   const syncNow = useCallback(async () => {
-    if (
-      settingsRef.current?.syncConfig.provider === 'google_drive' &&
-      profileRef.current &&
-      !hasValidDriveToken() &&
-      navigator.onLine
-    ) {
-      await reconnectDrive();
-      return;
-    }
     await executeSync();
-  }, [executeSync, reconnectDrive]);
+    await refreshShopTeam();
+  }, [executeSync, refreshShopTeam]);
 
   const syncState: SyncVisualState = useMemo(() => {
     if (isSyncing) return 'syncing';
     if (!isOnline) return 'offline';
-    if (
-      settings?.syncConfig.provider === 'google_drive' &&
-      profile &&
-      !hasDriveToken
-    ) {
-      return 'needs_token';
+    if (!isSupabaseConfigured && settings?.syncConfig.provider === 'supabase' && !settings.syncConfig.endpointUrl) {
+      return 'offline';
     }
+    if (settings?.syncConfig.provider === 'none') return 'offline';
     if (lastError) return 'error';
-    if (pendingCount > 0 && settings?.syncConfig.provider === 'none') return 'offline';
     return 'synced';
-  }, [isSyncing, isOnline, settings?.syncConfig.provider, profile, hasDriveToken, lastError, pendingCount]);
+  }, [isSyncing, isOnline, settings?.syncConfig.provider, settings?.syncConfig.endpointUrl, lastError]);
 
   return {
+    isSupabaseConfigured,
     profile,
-    hasDriveToken,
+    membership,
+    needsShopOnboarding,
+    onboardingModalOpen,
     isOnline,
     isSigningIn,
     authError,
@@ -318,9 +426,15 @@ export function useAutoSync(settings: CompanySettings | undefined): AutoSyncCont
     lastSyncedAt,
     lastMessage,
     syncLogs,
+    shopMembers,
+    inviteCodes,
     signIn,
-    reconnectDrive,
     signOut,
     syncNow,
+    createShop,
+    joinShopWithCode,
+    refreshShopTeam,
+    openOnboardingModal: () => setOnboardingModalOpen(true),
+    dismissOnboardingModal: () => setOnboardingModalOpen(false),
   };
 }

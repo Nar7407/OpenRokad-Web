@@ -1,7 +1,11 @@
+import { isSupabaseConfigured, supabase } from '../config/supabaseClient';
 import type {
   CompanySettings,
   GoogleUserProfile,
+  ShopMembership,
+  ShopRole,
   SyncConfig,
+  SyncEntityType,
   SyncEnvelope,
 } from '../types/models';
 import {
@@ -16,29 +20,32 @@ import {
   updateSyncMeta,
 } from '../db/database';
 import {
-  buildDriveDeltaFileName,
   mergeSyncEnvelopes,
   outboxRecordToEnvelope,
-  parseDeltaBatchPayload,
   runRemoteSync,
   validateHttpEndpointUrl,
-  type DriveDeltaBatchFile,
-  type DriveSyncManifest,
 } from '../engine/syncAdapters';
-import { clearInMemoryAccessToken, getInMemoryAccessToken } from './googleAuth';
 
-const DRIVE_FILES_API = 'https://www.googleapis.com/drive/v3/files';
-const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3/files';
-
-interface DriveFileMeta {
-  id: string;
-  name: string;
-  modifiedTime?: string;
-}
+const ALLOWED_ENTITY_TYPES = new Set<SyncEntityType>([
+  'party',
+  'item',
+  'godown',
+  'invoice',
+  'rokad',
+  'holayti',
+  'uchanti',
+  'stock_transfer',
+  'bom',
+  'production_run',
+  'employee',
+  'salary_slip',
+  'tds_entry',
+  'reminder',
+  'settings',
+]);
 
 export interface AutoSyncRunResult {
   ok: boolean;
-  needsToken?: boolean;
   offline?: boolean;
   pushed: number;
   pulled: number;
@@ -46,245 +53,159 @@ export interface AutoSyncRunResult {
   message: string;
 }
 
-async function driveJsonFetch<T>(url: string, accessToken: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      ...(init?.headers || {}),
-    },
-  });
-  if (res.status === 401) {
-    clearInMemoryAccessToken();
-    throw new Error('AUTH_TOKEN_EXPIRED');
-  }
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`Google Drive API ${res.status}: ${errText.slice(0, 140)}`);
-  }
-  return (await res.json()) as T;
-}
+function rowToSyncEnvelope(row: Record<string, unknown>): SyncEnvelope | null {
+  const entityType = row.entity_type as SyncEntityType;
+  if (!entityType || !ALLOWED_ENTITY_TYPES.has(entityType)) return null;
+  const updatedAt = Number(row.updated_at);
+  if (!Number.isFinite(updatedAt)) return null;
+  if (!row.payload || typeof row.payload !== 'object') return null;
 
-async function listAppDataFiles(accessToken: string): Promise<DriveFileMeta[]> {
-  const params = new URLSearchParams({
-    spaces: 'appDataFolder',
-    fields: 'files(id,name,modifiedTime)',
-    pageSize: '200',
-    orderBy: 'modifiedTime asc',
-  });
-  const data = await driveJsonFetch<{ files?: DriveFileMeta[] }>(
-    `${DRIVE_FILES_API}?${params.toString()}`,
-    accessToken
-  );
-  return data.files ?? [];
-}
+  const entityId = String(row.entity_id || (row.payload as Record<string, unknown>).id || '');
+  const id = String(row.id || `${entityType}:${entityId}`);
+  if (!id || !entityId) return null;
 
-async function downloadAppDataJson<T>(fileId: string, accessToken: string): Promise<T> {
-  const url = `${DRIVE_FILES_API}/${encodeURIComponent(fileId)}?alt=media`;
-  return driveJsonFetch<T>(url, accessToken);
-}
-
-async function uploadAppDataJsonFile(
-  fileName: string,
-  payload: unknown,
-  accessToken: string,
-  existingFileId?: string
-): Promise<DriveFileMeta> {
-  const boundary = `openrokad_boundary_${Date.now().toString(36)}`;
-  const metadata = existingFileId
-    ? { name: fileName, mimeType: 'application/json' }
-    : { name: fileName, parents: ['appDataFolder'], mimeType: 'application/json' };
-
-  const multipartBody = [
-    `--${boundary}`,
-    'Content-Type: application/json; charset=UTF-8',
-    '',
-    JSON.stringify(metadata),
-    `--${boundary}`,
-    'Content-Type: application/json',
-    '',
-    JSON.stringify(payload),
-    `--${boundary}--`,
-  ].join('\r\n');
-
-  const url = existingFileId
-    ? `${DRIVE_UPLOAD_API}/${encodeURIComponent(existingFileId)}?uploadType=multipart&fields=id,name,modifiedTime`
-    : `${DRIVE_UPLOAD_API}?uploadType=multipart&fields=id,name,modifiedTime`;
-
-  return driveJsonFetch<DriveFileMeta>(url, accessToken, {
-    method: existingFileId ? 'PATCH' : 'POST',
-    headers: {
-      'Content-Type': `multipart/related; boundary=${boundary}`,
-    },
-    body: multipartBody,
-  });
+  return {
+    id,
+    shop_id: typeof row.shop_id === 'string' ? row.shop_id : undefined,
+    entity_type: entityType,
+    entity_id: entityId,
+    updated_at: updatedAt,
+    device_id: typeof row.device_id === 'string' ? row.device_id : 'REMOTE',
+    actor_email: typeof row.actor_email === 'string' ? row.actor_email : undefined,
+    actor_role: row.actor_role as ShopRole | undefined,
+    is_deleted: Boolean(row.is_deleted),
+    payload: row.payload as Record<string, unknown>,
+    sync_status: 'synced',
+  };
 }
 
 /**
- * Zero-Server Google Drive `appDataFolder` Incremental Delta Sync:
- * 1. Pulls any unseen `delta_<device_id>_<timestamp>.json` files from private `appDataFolder`.
- * 2. Applies remote changes using deterministic LWW (updated_at + device_id tie-break).
- * 3. Pushes pending local `sync_outbox` records as a new immutable delta file & updates `manifest.json`.
+ * Multi-Device Live Supabase `sync_events` Push + Pull filtered strictly by `shop_id`.
  */
-export async function syncWithGoogleDriveAppData(
-  profile: GoogleUserProfile,
-  accessToken: string
+export async function syncWithSupabaseShop(
+  membership: ShopMembership,
+  profile: GoogleUserProfile | null
 ): Promise<AutoSyncRunResult> {
+  if (!supabase) {
+    return {
+      ok: false,
+      offline: true,
+      pushed: 0,
+      pulled: 0,
+      conflicts: 0,
+      message: 'Running in 100% offline local Dexie.js mode (Supabase env vars not set).',
+    };
+  }
+  if (!membership.is_active) {
+    return {
+      ok: false,
+      pushed: 0,
+      pulled: 0,
+      conflicts: 0,
+      message: 'Shop access revoked by Owner. Sync paused.',
+    };
+  }
+
   const deviceId = getOrCreateDeviceId();
   const meta = await getSyncMeta();
-  const seenFileIds = new Set<string>(meta.synced_file_ids ?? []);
+  const since = meta.last_pulled_at || 0;
+  const now = Date.now();
 
-  // 1. List private appDataFolder files
-  const files = await listAppDataFiles(accessToken);
-  const manifestFile = files.find((f) => f.name === 'manifest.json');
-  const deltaFiles = files.filter(
-    (f) => f.name.startsWith('delta_') && f.name.endsWith('.json')
-  );
+  // 1. Collect all pending local outbox & sync_events records to push
+  const pendingOutbox = await getPendingOutboxRecords();
+  const pendingEvents = await db.sync_events.where('sync_status').equals('pending').toArray();
+  const dedupedByEnvelopeId = new Map<string, SyncEnvelope>();
 
-  // 2. Pull unseen remote delta files (including from companion Android app under same Google account)
-  const incomingEnvelopes: SyncEnvelope[] = [];
-  const newlyReadFileIds: string[] = [];
-  let maxRemoteTs = meta.last_pulled_at || 0;
-
-  for (const file of deltaFiles) {
-    if (seenFileIds.has(file.id)) continue;
-    try {
-      const rawJson = await downloadAppDataJson<unknown>(file.id, accessToken);
-      const parsed = parseDeltaBatchPayload(rawJson, profile.google_sub);
-      for (const env of parsed) {
-        incomingEnvelopes.push(env);
-        if (env.updated_at > maxRemoteTs) maxRemoteTs = env.updated_at;
-      }
-      newlyReadFileIds.push(file.id);
-    } catch (err) {
-      if (err instanceof Error && err.message === 'AUTH_TOKEN_EXPIRED') throw err;
-      // Skip malformed external file safely
+  for (const ev of pendingEvents) {
+    dedupedByEnvelopeId.set(ev.id, ev);
+  }
+  for (const out of pendingOutbox) {
+    const env = outboxRecordToEnvelope(out);
+    const prev = dedupedByEnvelopeId.get(env.id);
+    if (!prev || env.updated_at >= prev.updated_at) {
+      dedupedByEnvelopeId.set(env.id, env);
     }
+  }
+
+  const toPush = Array.from(dedupedByEnvelopeId.values());
+  let pushedCount = 0;
+
+  if (toPush.length > 0) {
+    const rows = toPush.map((ev) => ({
+      id: ev.id,
+      shop_id: membership.shop_id,
+      entity_type: ev.entity_type,
+      entity_id: ev.entity_id || ev.id.split(':')[1] || ev.id,
+      updated_at: Math.floor(ev.updated_at),
+      device_id: ev.device_id || deviceId,
+      actor_email: ev.actor_email || membership.email || profile?.email || '',
+      actor_role: ev.actor_role || membership.role,
+      is_deleted: Boolean(ev.is_deleted),
+      payload: ev.payload,
+    }));
+
+    const { error: pushErr } = await supabase
+      .from('sync_events')
+      .upsert(rows, { onConflict: 'shop_id,id' });
+
+    if (pushErr) {
+      throw new Error(`Supabase push failed: ${pushErr.message}`);
+    }
+
+    pushedCount = rows.length;
+    await markOutboxRecordsSynced(
+      pendingOutbox.map((r) => r.id),
+      toPush.map((e) => e.id)
+    );
+    await markAllEventsSynced();
+  }
+
+  // 2. Pull remote `sync_events` for this shop updated since watermark
+  const { data: remoteRows, error: pullErr } = await supabase
+    .from('sync_events')
+    .select('id, shop_id, entity_type, entity_id, updated_at, device_id, actor_email, actor_role, is_deleted, payload')
+    .eq('shop_id', membership.shop_id)
+    .gt('updated_at', since)
+    .order('updated_at', { ascending: true })
+    .limit(1000);
+
+  if (pullErr) {
+    throw new Error(`Supabase pull failed: ${pullErr.message}`);
+  }
+
+  const incoming: SyncEnvelope[] = [];
+  let maxRemoteTs = since;
+  for (const row of (remoteRows ?? []) as Array<Record<string, unknown>>) {
+    const env = rowToSyncEnvelope(row);
+    if (!env) continue;
+    if (env.updated_at > maxRemoteTs) maxRemoteTs = env.updated_at;
+    // Skip echoing our own just-pushed rows if device_id matches & already synced
+    incoming.push(env);
   }
 
   let pulledApplied = 0;
   let conflictsResolved = 0;
-  if (incomingEnvelopes.length > 0) {
-    const res = await applyIncomingEnvelopesDetailed(incomingEnvelopes);
+  if (incoming.length > 0) {
+    const res = await applyIncomingEnvelopesDetailed(incoming);
     pulledApplied = res.applied;
     conflictsResolved = res.conflictsResolved;
   }
 
-  // 3. Flush local pending outbox records into an immutable delta file
-  const pendingOutbox = await getPendingOutboxRecords();
-  // Also catch any pending sync_events that weren't in outbox (e.g. upgraded from v3)
-  const pendingEvents = await db.sync_events.where('sync_status').equals('pending').toArray();
-  const outboxEntityKeys = new Set(pendingOutbox.map((o) => `${o.entity_type}:${o.entity_id}`));
-  const fallbackOutbox = pendingEvents
-    .filter((e) => !outboxEntityKeys.has(e.id))
-    .map((e) => ({
-      id: `out_mig_${e.id}`,
-      entity_type: e.entity_type,
-      entity_id: e.entity_id || e.id.split(':')[1] || e.id,
-      updated_at: e.updated_at,
-      device_id: e.device_id || deviceId,
-      user_id: e.user_id || profile.google_sub,
-      is_deleted: e.is_deleted,
-      payload: e.payload,
-      sync_status: 'pending' as const,
-    }));
-
-  const toPush = [...pendingOutbox, ...fallbackOutbox].map((r) => ({
-    ...r,
-    user_id: r.user_id || profile.google_sub,
-  }));
-
-  let pushedCount = 0;
-  let uploadedFileMeta: DriveFileMeta | null = null;
-  const now = Date.now();
-
-  if (toPush.length > 0) {
-    const batchFileName = buildDriveDeltaFileName(deviceId, now);
-    const batchPayload: DriveDeltaBatchFile = {
-      format: 'openrokad_delta_v1',
-      device_id: deviceId,
-      user_id: profile.google_sub,
-      created_at: now,
-      count: toPush.length,
-      deltas: toPush,
-    };
-    uploadedFileMeta = await uploadAppDataJsonFile(batchFileName, batchPayload, accessToken);
-    pushedCount = toPush.length;
-
-    // Mark pushed records as synced locally
-    await markOutboxRecordsSynced(
-      pendingOutbox.map((r) => r.id),
-      toPush.map((r) => outboxRecordToEnvelope(r).id)
-    );
-    await markAllEventsSynced();
-
-    // Update manifest.json with the latest index of delta files
-    let prevManifestFiles: DriveSyncManifest['files'] = [];
-    if (manifestFile) {
-      try {
-        const existingManifest = await downloadAppDataJson<DriveSyncManifest>(
-          manifestFile.id,
-          accessToken
-        );
-        if (Array.isArray(existingManifest?.files)) {
-          prevManifestFiles = existingManifest.files;
-        }
-      } catch {
-        // Reconstruct manifest cleanly if unreadable
-      }
-    }
-
-    const nextManifest: DriveSyncManifest = {
-      format: 'openrokad_manifest_v1',
-      user_id: profile.google_sub,
-      updated_at: now,
-      latest_device_id: deviceId,
-      files: [
-        ...prevManifestFiles.filter((f) => f.fileId !== uploadedFileMeta!.id),
-        {
-          fileId: uploadedFileMeta.id,
-          name: batchFileName,
-          device_id: deviceId,
-          created_at: now,
-          count: pushedCount,
-        },
-      ].slice(-500),
-    };
-
-    const savedManifest = await uploadAppDataJsonFile(
-      'manifest.json',
-      nextManifest,
-      accessToken,
-      manifestFile?.id || meta.manifest_file_id
-    );
-    seenFileIds.add(uploadedFileMeta.id);
-    for (const id of newlyReadFileIds) seenFileIds.add(id);
-
-    await updateSyncMeta({
-      last_pulled_at: Math.max(maxRemoteTs, now),
-      last_pushed_at: now,
-      synced_file_ids: Array.from(seenFileIds),
-      manifest_file_id: savedManifest.id,
-    });
-  } else {
-    for (const id of newlyReadFileIds) seenFileIds.add(id);
-    await updateSyncMeta({
-      last_pulled_at: Math.max(maxRemoteTs, now),
-      synced_file_ids: Array.from(seenFileIds),
-      manifest_file_id: manifestFile?.id || meta.manifest_file_id,
-    });
-  }
+  await updateSyncMeta({
+    last_pulled_at: Math.max(maxRemoteTs, since),
+    last_pushed_at: pushedCount > 0 ? now : meta.last_pushed_at,
+  });
 
   const msg =
     pushedCount === 0 && pulledApplied === 0
-      ? 'Google Drive up to date'
-      : `Google Drive synced (${pushedCount} pushed, ${pulledApplied} pulled${
+      ? 'Shop ledger live & up to date'
+      : `Live synced (${pushedCount} pushed, ${pulledApplied} pulled${
           conflictsResolved > 0 ? `, ${conflictsResolved} LWW resolved` : ''
         })`;
 
   await appendSyncLog({
     timestamp: now,
-    provider: 'google_drive',
+    provider: 'supabase',
     direction:
       pushedCount > 0 && pulledApplied > 0
         ? 'bidirectional'
@@ -308,22 +229,24 @@ export async function syncWithGoogleDriveAppData(
 }
 
 /**
- * Unified Automatic Sync Orchestrator across Google Drive (Zero-Server Default),
- * Supabase, PocketBase, and Local Wi-Fi LAN Peer.
+ * Unified Automatic Sync Orchestrator across Supabase Multi-User Live Sync (default),
+ * optional self-hosted PocketBase, and Local Wi-Fi LAN Peer.
  */
 export async function runUnifiedAutoSync(
   settings: CompanySettings,
-  profile: GoogleUserProfile | null
+  profile: GoogleUserProfile | null,
+  membership: ShopMembership | null
 ): Promise<AutoSyncRunResult> {
   const provider = settings.syncConfig.provider;
 
   if (provider === 'none') {
     return {
       ok: true,
+      offline: true,
       pushed: 0,
       pulled: 0,
       conflicts: 0,
-      message: 'Offline-only mode active.',
+      message: 'Offline-only local Dexie.js mode active.',
     };
   }
 
@@ -338,49 +261,33 @@ export async function runUnifiedAutoSync(
     };
   }
 
-  // Default: Zero-Server Google Drive appDataFolder Sync
-  if (provider === 'google_drive') {
-    if (!profile) {
+  // Default: Supabase Live Multi-Device Shop Sync (strictly env-configured)
+  if (provider === 'supabase' && isSupabaseConfigured && supabase) {
+    if (!membership) {
       return {
         ok: false,
-        needsToken: true,
+        offline: true,
         pushed: 0,
         pulled: 0,
         conflicts: 0,
-        message: 'Sign in with Google to enable automatic Drive sync.',
-      };
-    }
-
-    const token = getInMemoryAccessToken();
-    if (!token) {
-      return {
-        ok: false,
-        needsToken: true,
-        pushed: 0,
-        pulled: 0,
-        conflicts: 0,
-        message: 'Session resumed offline. Click Resume Drive Sync to refresh Google Drive access.',
+        message: profile
+          ? 'Create or join a shop to start live multi-device sync.'
+          : 'Sign in with Google to enable live multi-device shop sync.',
       };
     }
 
     try {
-      const result = await syncWithGoogleDriveAppData(profile, token);
-      // Persist lastSyncedAt quietly without emitting a recursive pending sync loop
+      const result = await syncWithSupabaseShop(membership, profile);
       await db.settings.put({
         ...settings,
         syncConfig: { ...settings.syncConfig, lastSyncedAt: Date.now() },
       });
       return result;
     } catch (err) {
-      const isAuthErr = err instanceof Error && err.message === 'AUTH_TOKEN_EXPIRED';
-      const msg = isAuthErr
-        ? 'Google Drive token expired — click Resume Drive Sync to reconnect.'
-        : err instanceof Error
-          ? err.message
-          : 'Google Drive sync error';
+      const msg = err instanceof Error ? err.message : 'Supabase sync error';
       await appendSyncLog({
         timestamp: Date.now(),
-        provider: 'google_drive',
+        provider: 'supabase',
         direction: 'bidirectional',
         pushed: 0,
         pulled: 0,
@@ -390,7 +297,6 @@ export async function runUnifiedAutoSync(
       });
       return {
         ok: false,
-        needsToken: isAuthErr,
         pushed: 0,
         pulled: 0,
         conflicts: 0,
@@ -399,7 +305,18 @@ export async function runUnifiedAutoSync(
     }
   }
 
-  // Optional: Real-time Cloud Sync (Supabase / PocketBase / Local Wi-Fi LAN Peer)
+  if (provider === 'supabase' && !isSupabaseConfigured && !settings.syncConfig.endpointUrl) {
+    return {
+      ok: false,
+      offline: true,
+      pushed: 0,
+      pulled: 0,
+      conflicts: 0,
+      message: 'Offline local Dexie.js mode active (set VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY for live cloud sync).',
+    };
+  }
+
+  // Optional: Self-hosted PocketBase / Custom REST / Local Wi-Fi LAN Peer
   const localEvents = await db.sync_events.toArray();
   const remoteRes = await runRemoteSync(settings.syncConfig, localEvents, profile?.google_sub);
   if (!remoteRes.ok) {
@@ -461,20 +378,54 @@ export async function runUnifiedAutoSync(
 }
 
 /**
- * Optional sub-second real-time listener for PocketBase (SSE) or Supabase (Realtime WebSocket).
- * Triggers `onRemoteEvent()` silently when remote mutations arrive for the same user_id.
+ * Sub-second live billing subscription:
+ * Subscribes to Supabase Realtime `postgres_changes` on `public.sync_events` filtered by `shop_id`
+ * so Counter Operator bills appear immediately on Owner & Accountant Rokad Panna / Sales Register!
  */
 export function subscribeRealtimeCloudSync(
   config: SyncConfig,
-  userId: string | undefined,
-  onRemoteEvent: () => void
+  shopId: string | undefined,
+  onRemoteApplied: (count: number) => void
 ): () => void {
-  if (!config.realtimeEnabled) return () => {};
-  const baseUrl = validateHttpEndpointUrl(config.endpointUrl);
-  if (!baseUrl) return () => {};
+  if (config.realtimeEnabled === false) return () => {};
 
-  // PocketBase Server-Sent Events (/api/realtime)
-  if (config.provider === 'pocketbase' && typeof EventSource !== 'undefined') {
+  // 1. Primary: Supabase SDK Realtime `postgres_changes` filtered by `shop_id`
+  if (config.provider === 'supabase' && supabase && shopId) {
+    const client = supabase;
+    const localDeviceId = getOrCreateDeviceId();
+    const channel = client
+      .channel(`shop-sync-events-${shopId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'sync_events',
+          filter: `shop_id=eq.${shopId}`,
+        },
+        (payload) => {
+          const row = (payload.new || {}) as Record<string, unknown>;
+          const env = rowToSyncEnvelope(row);
+          if (!env) return;
+          if (env.device_id === localDeviceId) return;
+          void applyIncomingEnvelopesDetailed([env]).then(({ applied }) => {
+            if (applied > 0) {
+              void updateSyncMeta({ last_pulled_at: env.updated_at });
+              onRemoteApplied(applied);
+            }
+          });
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void client.removeChannel(channel);
+    };
+  }
+
+  // 2. Optional: PocketBase Server-Sent Events (/api/realtime)
+  const baseUrl = validateHttpEndpointUrl(config.endpointUrl);
+  if (config.provider === 'pocketbase' && baseUrl && typeof EventSource !== 'undefined') {
     try {
       const es = new EventSource(`${baseUrl}/api/realtime`);
       const handleConnect = (ev: MessageEvent) => {
@@ -497,70 +448,13 @@ export function subscribeRealtimeCloudSync(
           // Ignore malformed connect frame
         }
       };
-      const handleDelta = () => onRemoteEvent();
+      const handleDelta = () => onRemoteApplied(1);
       es.addEventListener('PB_CONNECT', handleConnect);
       es.addEventListener('sync_events/*', handleDelta);
       return () => {
         es.removeEventListener('PB_CONNECT', handleConnect);
         es.removeEventListener('sync_events/*', handleDelta);
         es.close();
-      };
-    } catch {
-      return () => {};
-    }
-  }
-
-  // Supabase Realtime Phoenix WebSocket
-  if (config.provider === 'supabase' && config.apiKeyOrToken && typeof WebSocket !== 'undefined') {
-    try {
-      const wsBase = baseUrl.replace(/^http/, 'ws');
-      const wsUrl = `${wsBase}/realtime/v1/websocket?apikey=${encodeURIComponent(config.apiKeyOrToken)}&vsn=1.0.0`;
-      const ws = new WebSocket(wsUrl);
-      let hbTimer: ReturnType<typeof setInterval> | null = null;
-      let ref = 1;
-
-      ws.onopen = () => {
-        const filter = userId ? `user_id=eq.${userId}` : undefined;
-        ws.send(
-          JSON.stringify({
-            topic: 'realtime:public:sync_events',
-            event: 'phx_join',
-            payload: {
-              config: {
-                postgres_changes: [
-                  {
-                    event: '*',
-                    schema: 'public',
-                    table: 'sync_events',
-                    ...(filter ? { filter } : {}),
-                  },
-                ],
-              },
-            },
-            ref: String(ref++),
-          })
-        );
-        hbTimer = setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: String(ref++) }));
-          }
-        }, 25_000);
-      };
-
-      ws.onmessage = (ev) => {
-        try {
-          const msg = JSON.parse(String(ev.data)) as { event?: string };
-          if (msg.event === 'postgres_changes') {
-            onRemoteEvent();
-          }
-        } catch {
-          // Ignore non-JSON frames
-        }
-      };
-
-      return () => {
-        if (hbTimer) clearInterval(hbTimer);
-        ws.close();
       };
     } catch {
       return () => {};

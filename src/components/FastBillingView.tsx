@@ -25,6 +25,8 @@ import type {
   InvoiceType,
   Language,
   Party,
+  ShopMemberPermissions,
+  ShopRole,
   TaxMode,
   UserRoleProfile,
   VoucherAttachment,
@@ -36,6 +38,7 @@ import {
 } from '../engine/billingMath';
 import { getRecentItemRates } from '../engine/accounting';
 import { generateEwayBillJson } from '../engine/erpEngines';
+import { buildPrefixedVoucherNo } from '../engine/rbac';
 import { parseTalpatiExpression } from '../engine/talpati';
 import {
   deleteInvoice,
@@ -61,6 +64,10 @@ interface FastBillingViewProps {
   initialType: InvoiceType;
   settings: CompanySettings;
   activeUser: UserRoleProfile;
+  shopRole?: ShopRole;
+  permissions?: ShopMemberPermissions;
+  actorEmail?: string;
+  deviceVoucherPrefix?: string;
   parties: Party[];
   items: InventoryItem[];
   godowns: Godown[];
@@ -88,12 +95,17 @@ export const FastBillingView: React.FC<FastBillingViewProps> = ({
   initialType,
   settings,
   activeUser,
+  shopRole = 'OWNER',
+  permissions,
+  actorEmail,
+  deviceVoucherPrefix = 'OWN-',
   parties,
   items,
   godowns,
   invoices,
   partyBalances,
 }) => {
+  const canGiveDiscount = permissions?.canGiveDiscount !== false;
   const activeParties = useMemo(() => parties.filter((p) => !p.is_deleted), [parties]);
   // Respect "Hide Unseasonable / Dead Stock" flag in active billing dropdowns
   const billableItems = useMemo(
@@ -145,7 +157,7 @@ export const FastBillingView: React.FC<FastBillingViewProps> = ({
   }, [partyId, activeParties]);
 
   const nextInvoiceNo = useMemo(() => {
-    const prefix =
+    const docPrefix =
       docType === 'sale'
         ? settings.salePrefix
         : docType === 'purchase'
@@ -155,9 +167,11 @@ export const FastBillingView: React.FC<FastBillingViewProps> = ({
             : docType === 'stock_only'
               ? 'STK/'
               : settings.estimatePrefix;
-    const count = invoices.filter((i) => !i.is_deleted && i.type === docType).length + 1;
-    return `${prefix}${String(count).padStart(3, '0')}`;
-  }, [docType, invoices, settings]);
+    const sameTypeNos = invoices
+      .filter((i) => !i.is_deleted && i.type === docType)
+      .map((i) => i.invoiceNo);
+    return buildPrefixedVoucherNo(deviceVoucherPrefix, docPrefix, sameTypeNos);
+  }, [docType, invoices, settings, deviceVoucherPrefix]);
 
   const [invoiceNo, setInvoiceNo] = useState<string>(nextInvoiceNo);
   useEffect(() => {
@@ -433,6 +447,9 @@ export const FastBillingView: React.FC<FastBillingViewProps> = ({
       vehicleNo: vehicleNo.trim() || undefined,
       attachments: attachments.length > 0 ? attachments : undefined,
       notes: notes.trim(),
+      actor_email: actorEmail || activeUser.email || undefined,
+      actor_role: shopRole,
+      device_prefix: deviceVoucherPrefix,
       updated_at: Date.now(),
     };
   }
@@ -569,20 +586,32 @@ export const FastBillingView: React.FC<FastBillingViewProps> = ({
                 ['challan', 'Challan'],
                 ['stock_only', 'Inventory-Only'],
               ] as const
-            ).map(([k, lbl]) => (
-              <button
-                key={k}
-                type="button"
-                role="tab"
-                aria-selected={docType === k}
-                onClick={() => setDocType(k)}
-                className={`h-[30px] px-2.5 text-xs font-semibold border-r last:border-r-0 border-[#CBD5E1] whitespace-nowrap transition-colors ${
-                  docType === k ? 'bg-[#0F172A] text-white' : 'text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                {lbl}
-              </button>
-            ))}
+            ).map(([k, lbl]) => {
+              const isLocked = k === 'purchase' && permissions?.canEditPurchaseRate === false;
+              return (
+                <button
+                  key={k}
+                  type="button"
+                  role="tab"
+                  aria-selected={docType === k}
+                  disabled={isLocked}
+                  title={isLocked ? 'Purchase bills & purchase rate edits are restricted for Counter Operators' : undefined}
+                  onClick={() => {
+                    if (isLocked) return;
+                    setDocType(k);
+                  }}
+                  className={`h-[30px] px-2.5 text-xs font-semibold border-r last:border-r-0 border-[#CBD5E1] whitespace-nowrap transition-colors ${
+                    isLocked
+                      ? 'text-slate-400 bg-slate-100 cursor-not-allowed'
+                      : docType === k
+                      ? 'bg-[#0F172A] text-white'
+                      : 'text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              );
+            })}
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -989,10 +1018,19 @@ export const FastBillingView: React.FC<FastBillingViewProps> = ({
                       <input
                         type="text"
                         aria-label={`Row ${idx + 1} Cascading Discount`}
-                        value={row.discountExpr}
-                        onChange={(e) => updateRow(row.lineId, { discountExpr: e.target.value })}
-                        placeholder="5+3+1"
-                        className="w-full h-[34px] px-1.5 text-xs font-mono border border-[#CBD5E1] rounded"
+                        value={canGiveDiscount ? row.discountExpr : '0'}
+                        disabled={!canGiveDiscount}
+                        title={
+                          canGiveDiscount
+                            ? 'Cascading discount e.g. 5+3+1'
+                            : 'Discount locked by Shop Owner'
+                        }
+                        onChange={(e) => {
+                          if (!canGiveDiscount) return;
+                          updateRow(row.lineId, { discountExpr: e.target.value });
+                        }}
+                        placeholder={canGiveDiscount ? '5+3+1' : 'Locked'}
+                        className="w-full h-[34px] px-1.5 text-xs font-mono border border-[#CBD5E1] rounded disabled:bg-slate-100 disabled:text-slate-400"
                       />
                     </td>
 
@@ -1343,7 +1381,14 @@ export const FastBillingView: React.FC<FastBillingViewProps> = ({
             <tbody className="divide-y divide-slate-200">
               {recentBills.map((inv) => (
                 <tr key={inv.id} className="h-[34px] hover:bg-amber-50/30">
-                  <td className="px-3 font-mono font-semibold text-slate-900">{inv.invoiceNo}</td>
+                  <td className="px-3 font-mono font-semibold text-slate-900">
+                    <div>{inv.invoiceNo}</div>
+                    {inv.actor_email && (
+                      <div className="text-[10px] font-sans font-normal text-slate-400 truncate max-w-[140px]">
+                        {inv.actor_role || 'STAFF'} · {inv.actor_email}
+                      </div>
+                    )}
+                  </td>
                   <td className="px-2 font-mono text-slate-600">{formatDisplayDate(inv.date)}</td>
                   <td className="px-2 capitalize text-slate-700">{inv.type}</td>
                   <td className="px-2 font-medium text-slate-900">{inv.partyName}</td>

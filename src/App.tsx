@@ -51,7 +51,14 @@ import { DataHealthDrawer } from './components/DataHealthDrawer';
 import { QuickPartyModal } from './components/InlineMasterModals';
 import { InvoicePrintModal } from './components/InvoicePrintModal';
 import { CloudSyncHeaderControl } from './components/CloudSyncHeaderControl';
+import { ShopOnboardingModal } from './components/ShopOnboardingModal';
 import { useAutoSync } from './hooks/useAutoSync';
+import {
+  canAccessModule,
+  getDeviceVoucherPrefix,
+  resolveEffectiveAccess,
+  SHOP_ROLE_LABELS,
+} from './engine/rbac';
 
 type ModuleId =
   | 'rokad'
@@ -141,12 +148,13 @@ export default function App() {
   const lang: Language = settings?.language ?? 'en';
   const notation: AccountingNotation = settings?.notation ?? 'mahajani';
 
-  const activeUser: UserRoleProfile = useMemo(() => {
+  const localActiveUser: UserRoleProfile = useMemo(() => {
     if (!settings?.users?.length) {
       return {
         id: 'usr_owner',
-        name: 'Sethji (Owner)',
+        name: 'Owner (Admin)',
         role: 'Owner',
+        shopRole: 'OWNER',
         pin: '1234',
         canCreate: true,
         canEdit: true,
@@ -183,6 +191,22 @@ export default function App() {
   }, [settings, rokadEntries, invoices]);
 
   const autoSync = useAutoSync(settings);
+
+  const effectiveAccess = useMemo(
+    () => resolveEffectiveAccess(autoSync.membership, localActiveUser, autoSync.profile?.email),
+    [autoSync.membership, localActiveUser, autoSync.profile?.email]
+  );
+
+  const activeUser = effectiveAccess.effectiveUser;
+  const shopRole = effectiveAccess.shopRole;
+  const permissions = effectiveAccess.permissions;
+  const deviceVoucherPrefix = useMemo(() => {
+    const savedPrefix = settings?.deviceVoucherPrefix?.trim().toUpperCase() || '';
+    const explicitPrefix =
+      autoSync.membership?.device_prefix ||
+      (savedPrefix && !(shopRole !== 'OWNER' && savedPrefix === 'OWN-') ? savedPrefix : undefined);
+    return getDeviceVoucherPrefix(shopRole, settings?.deviceId || 'PC-01', explicitPrefix);
+  }, [shopRole, settings?.deviceId, autoSync.membership?.device_prefix, settings?.deviceVoucherPrefix]);
 
   // Live Audit & Smart Mistake Finder diagnostics for Health Drawer badge
   const diagnosticIssues = useMemo(() => {
@@ -355,6 +379,70 @@ export default function App() {
 
   const renderModule = (moduleId: ModuleId) => {
     if (!settings) return null;
+
+    if (effectiveAccess.isRevoked && moduleId !== 'sync') {
+      return (
+        <div className="flex-1 bg-[#F1F5F9] flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-white border border-red-300 rounded p-5 space-y-3 shadow-xs">
+            <div className="flex items-center gap-2 text-[#B91C1C] font-bold text-sm">
+              <Lock className="w-4 h-4 shrink-0" />
+              <span>Shop Access Revoked by Owner</span>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Your access to <strong>{autoSync.membership?.shop_name || settings.firmName}</strong> has been revoked by the Shop Owner. Contact the Owner to restore access or sign out.
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => openAndFocusTab('sync')}
+                className="h-[32px] px-3 rounded bg-[#0F172A] text-white text-xs font-semibold"
+              >
+                Open Account &amp; Sync
+              </button>
+              <button
+                type="button"
+                onClick={() => void autoSync.signOut()}
+                className="h-[32px] px-3 rounded border border-[#CBD5E1] bg-white text-slate-700 text-xs font-semibold"
+              >
+                Sign Out
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    const moduleGuard = canAccessModule(moduleId, permissions, shopRole);
+    if (!moduleGuard.allowed) {
+      return (
+        <div className="flex-1 bg-[#F1F5F9] flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-white border border-[#CBD5E1] rounded p-5 space-y-3 shadow-xs">
+            <div className="flex items-center gap-2 text-slate-900 font-bold text-sm">
+              <Lock className="w-4 h-4 text-[#D97706] shrink-0" />
+              <span>Restricted Module ({SHOP_ROLE_LABELS[shopRole].en})</span>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">{moduleGuard.reason}</p>
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => openAndFocusTab('sale')}
+                className="h-[32px] px-3 rounded bg-[#0F172A] text-white text-xs font-semibold"
+              >
+                Go to Sales Billing (F2)
+              </button>
+              <button
+                type="button"
+                onClick={() => openAndFocusTab('rokad')}
+                className="h-[32px] px-3 rounded border border-[#CBD5E1] bg-white text-slate-700 text-xs font-semibold"
+              >
+                Go to Rokad Panna (F4)
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     switch (moduleId) {
       case 'rokad':
         return (
@@ -363,6 +451,9 @@ export default function App() {
             notation={notation}
             settings={settings}
             activeUser={activeUser}
+            shopRole={shopRole}
+            actorEmail={effectiveAccess.actorEmail}
+            deviceVoucherPrefix={deviceVoucherPrefix}
             parties={parties}
             rokadEntries={rokadEntries}
             holaytiEntries={holaytiEntries}
@@ -383,6 +474,10 @@ export default function App() {
             initialType="sale"
             settings={settings}
             activeUser={activeUser}
+            shopRole={shopRole}
+            permissions={permissions}
+            actorEmail={effectiveAccess.actorEmail}
+            deviceVoucherPrefix={deviceVoucherPrefix}
             parties={parties}
             items={items}
             godowns={godowns}
@@ -398,6 +493,10 @@ export default function App() {
             initialType="purchase"
             settings={settings}
             activeUser={activeUser}
+            shopRole={shopRole}
+            permissions={permissions}
+            actorEmail={effectiveAccess.actorEmail}
+            deviceVoucherPrefix={deviceVoucherPrefix}
             parties={parties}
             items={items}
             godowns={godowns}
@@ -427,6 +526,7 @@ export default function App() {
             transfers={stockTransfers}
             bomRecipes={bomRecipes}
             productionRuns={productionRuns}
+            permissions={permissions}
           />
         );
       case 'reports':
@@ -436,6 +536,7 @@ export default function App() {
             notation={notation}
             settings={settings}
             activeUser={activeUser}
+            permissions={permissions}
             parties={parties}
             items={items}
             invoices={invoices}
@@ -470,6 +571,8 @@ export default function App() {
             lang={lang}
             settings={settings}
             activeUser={activeUser}
+            shopRole={shopRole}
+            permissions={permissions}
             syncEvents={syncEvents}
             autoSync={autoSync}
             onSwitchUser={handleRequestSwitchUser}
@@ -673,15 +776,24 @@ export default function App() {
           <nav className="flex-1 py-2 px-1.5 space-y-0.5 overflow-y-auto">
             {NAV_ITEMS.map((item) => {
               const isActive = activeTab === item.id;
+              const isAllowed = canAccessModule(item.id, permissions, shopRole).allowed;
               return (
                 <button
                   key={item.id}
                   onClick={() => openAndFocusTab(item.id)}
-                  title={lang === 'hi' ? item.labelHi : item.labelEn}
+                  title={
+                    isAllowed
+                      ? lang === 'hi'
+                        ? item.labelHi
+                        : item.labelEn
+                      : `${lang === 'hi' ? item.labelHi : item.labelEn} (Locked for ${SHOP_ROLE_LABELS[shopRole].en})`
+                  }
                   className={`w-full h-[34px] px-2 rounded flex items-center justify-between text-xs font-medium transition-colors ${
                     isActive
                       ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 font-semibold'
-                      : 'text-slate-300 hover:bg-slate-800 hover:text-white border border-transparent'
+                      : isAllowed
+                        ? 'text-slate-300 hover:bg-slate-800 hover:text-white border border-transparent'
+                        : 'text-slate-500 hover:bg-slate-800/60 border border-transparent opacity-70'
                   }`}
                 >
                   <span className="flex items-center gap-2 min-w-0 truncate">
@@ -690,10 +802,15 @@ export default function App() {
                       <span className="truncate">{lang === 'hi' ? item.labelHi : item.labelEn}</span>
                     )}
                   </span>
-                  {!railCollapsed && item.shortcut && (
-                    <span className="font-mono text-[10px] px-1 py-0.5 rounded bg-slate-800 text-slate-400">
-                      {item.shortcut}
-                    </span>
+                  {!railCollapsed && !isAllowed ? (
+                    <Lock className="w-3 h-3 text-slate-500 shrink-0" />
+                  ) : (
+                    !railCollapsed &&
+                    item.shortcut && (
+                      <span className="font-mono text-[10px] px-1 py-0.5 rounded bg-slate-800 text-slate-400">
+                        {item.shortcut}
+                      </span>
+                    )
                   )}
                 </button>
               );
@@ -704,7 +821,24 @@ export default function App() {
             <div className="p-2 border-t border-slate-800 text-[10px] text-slate-400 space-y-0.5">
               <div className="flex items-center justify-between">
                 <span>Role</span>
-                <span className="font-semibold text-slate-200">{activeUser.role.split(' ')[0]}</span>
+                <span
+                  data-testid="sidebar-role-badge"
+                  className={`font-semibold ${
+                    shopRole === 'OWNER'
+                      ? 'text-amber-300'
+                      : shopRole === 'ACCOUNTANT'
+                        ? 'text-emerald-300'
+                        : shopRole === 'MANAGER'
+                          ? 'text-sky-300'
+                          : 'text-slate-200'
+                  }`}
+                >
+                  {SHOP_ROLE_LABELS[shopRole].en}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span>Prefix</span>
+                <span className="font-mono text-slate-300">{deviceVoucherPrefix}</span>
               </div>
               {settings.freezeDate && (
                 <div className="flex items-center justify-between text-amber-400">
@@ -858,8 +992,24 @@ export default function App() {
         </main>
       </div>
 
-      {/* FIRST-LAUNCH COMPANY SETUP MODAL */}
-      {!settings.setupCompleted && (
+      {/* ZERO-SETUP SHOP ONBOARDING MODAL (CREATE SHOP / JOIN WITH 6-CHAR INVITE CODE) */}
+      {autoSync.onboardingModalOpen && (
+        <ShopOnboardingModal
+          profile={autoSync.profile}
+          isSupabaseConfigured={autoSync.isSupabaseConfigured}
+          defaultShopName={settings.firmName}
+          canDismiss={!autoSync.needsShopOnboarding}
+          onCreateShop={(name) => autoSync.createShop(name, settings.gstin, settings.financialYear)}
+          onJoinShop={(code, displayName) => autoSync.joinShopWithCode(code, displayName)}
+          onComplete={() => {
+            openAndFocusTab('rokad');
+          }}
+          onDismiss={autoSync.dismissOnboardingModal}
+        />
+      )}
+
+      {/* FIRST-LAUNCH COMPANY SETUP MODAL (when offline / not in shop onboarding) */}
+      {!settings.setupCompleted && !autoSync.onboardingModalOpen && (
         <CompanySetupModal settings={settings} onComplete={() => {}} />
       )}
 

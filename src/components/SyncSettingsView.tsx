@@ -17,6 +17,8 @@ import type {
   CompanyFirm,
   CompanySettings,
   Language,
+  ShopMemberPermissions,
+  ShopRole,
   SyncConfig,
   SyncEnvelope,
   UserRoleProfile,
@@ -38,14 +40,18 @@ import {
   verifyPenDriveDeltaPackage,
   type PenDriveDeltaPackage,
 } from '../engine/syncAdapters';
+import { SHOP_ROLE_LABELS } from '../engine/rbac';
 import { INDIAN_STATES, todayISO } from '../i18n/translations';
 import type { AutoSyncController } from '../hooks/useAutoSync';
 import { GoogleGLogo } from './CloudSyncHeaderControl';
+import { StaffAccessPanel } from './StaffAccessPanel';
 
 interface SyncSettingsViewProps {
   lang: Language;
   settings: CompanySettings;
   activeUser: UserRoleProfile;
+  shopRole: ShopRole;
+  permissions: ShopMemberPermissions;
   syncEvents: SyncEnvelope[];
   autoSync: AutoSyncController;
   onSwitchUser: (userId: string) => void;
@@ -54,6 +60,8 @@ interface SyncSettingsViewProps {
 export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
   settings,
   activeUser,
+  shopRole,
+  permissions,
   syncEvents,
   autoSync,
   onSwitchUser,
@@ -89,6 +97,9 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
   const [upiId, setUpiId] = useState(settings.upiId);
   const [openingCash, setOpeningCash] = useState(String(settings.openingCashBalance));
   const [freezeDate, setFreezeDate] = useState(settings.freezeDate);
+  const [deviceVoucherPrefix, setDeviceVoucherPrefix] = useState(
+    settings.deviceVoucherPrefix || 'OWN-'
+  );
 
   // Add new firm modal inline
   const [newFirmName, setNewFirmName] = useState('');
@@ -185,6 +196,15 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
       notify('Only Owner / Admin can modify Firm & Security settings.');
       return;
     }
+    const cleanDevPrefix =
+      deviceVoucherPrefix
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9-]/g, '')
+        .slice(0, 6) || 'OWN-';
+    const normalizedDevPrefix = cleanDevPrefix.endsWith('-')
+      ? cleanDevPrefix
+      : `${cleanDevPrefix}-`;
     await saveSettings({
       ...settings,
       firmName: firmName.trim() || settings.firmName,
@@ -192,6 +212,7 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
       upiId: upiId.trim(),
       openingCashBalance: Number(openingCash) || 0,
       freezeDate,
+      deviceVoucherPrefix: normalizedDevPrefix,
       syncConfig: {
         ...settings.syncConfig,
         provider,
@@ -202,7 +223,8 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
         realtimeEnabled,
       },
     });
-    notify('Firm settings, Data Freeze lock & Sync configuration saved.');
+    setDeviceVoucherPrefix(normalizedDevPrefix);
+    notify('Firm settings, Counter Prefix, Data Freeze lock & Sync configuration saved.');
   };
 
   // 5. Add New Company / Financial Year
@@ -246,7 +268,7 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
     notify(`Switched active company to ${f.firmName} (${f.financialYear}).`);
   };
 
-  // 6. Cloud / Google Drive / LAN Sync
+  // 6. Cloud / Supabase / LAN Sync
   const handleRunLiveSync = async () => {
     setBusy(true);
     try {
@@ -259,14 +281,14 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
         autoSyncEnabled,
         realtimeEnabled,
       };
-      if (provider === 'google_drive') {
+      if (provider === 'supabase' && autoSync.isSupabaseConfigured) {
         await saveSettings({ ...settings, syncConfig: cfg });
         if (!autoSync.profile) {
           await autoSync.signIn();
         } else {
           await autoSync.syncNow();
         }
-        notify(autoSync.lastMessage || 'Google Drive sync completed.');
+        notify(autoSync.lastMessage || 'Supabase live sync completed.');
         return;
       }
       const res = await runRemoteSync(cfg, syncEvents, autoSync.profile?.google_sub);
@@ -348,12 +370,12 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
         )}
       </div>
 
-      {/* GOOGLE ACCOUNT & ZERO-CONFIG AUTOMATIC CLOUD SYNC QUICK-CONNECT */}
+      {/* MULTI-USER GOOGLE ACCOUNT & LIVE SUPABASE SHOP SYNC */}
       <div className="bg-white border border-[#CBD5E1] rounded p-3 flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1 min-w-0">
           <div className="flex items-center gap-2 text-xs font-bold uppercase text-slate-900">
             <Cloud className="w-4 h-4 text-[#047857]" />
-            <span>Google Account &amp; Continuous Automatic Sync (Web ↔ Android)</span>
+            <span>Multi-User Shop Account &amp; Live Billing Sync (Personal @gmail.com)</span>
           </div>
           {autoSync.profile ? (
             <div className="text-xs text-slate-600 flex flex-wrap items-center gap-2">
@@ -361,13 +383,23 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
               <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-100 border border-[#CBD5E1]">
                 {autoSync.profile.email}
               </span>
-              <span className="font-mono text-[11px] text-[#047857] font-semibold">
-                {autoSync.pendingCount} pending · {autoSync.isOnline ? 'Auto-sync active (1.5s debounce + 30s poll)' : 'Offline-resilient mode'}
+              {autoSync.membership && (
+                <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-[#ECFDF5] border border-emerald-300 text-[#047857] font-bold">
+                  {autoSync.membership.shop_name} · {SHOP_ROLE_LABELS[autoSync.membership.role].en} ({autoSync.membership.device_prefix})
+                </span>
+              )}
+              <span className="font-mono text-[11px] text-slate-600">
+                {autoSync.pendingCount} queued ·{' '}
+                {autoSync.isOnline && autoSync.isSupabaseConfigured
+                  ? 'Live Realtime active'
+                  : 'Offline Dexie.js mode'}
               </span>
             </div>
           ) : (
             <p className="text-xs text-slate-600">
-              Sign in with Google once to automatically sync all bills, Rokad Panna entries, parties, and stock privately in your Google Drive AppData folder across shop PC and Android — zero server setup required.
+              {autoSync.isSupabaseConfigured
+                ? 'Sign in with your personal @gmail.com to create your Shop as Owner or join a shop with a 6-character invite code for live multi-counter billing sync.'
+                : 'Running in 100% offline local Dexie.js mode. Add VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY in your environment to activate Google Sign-In and live multi-device sync.'}
             </p>
           )}
           {autoSync.authError && (
@@ -377,15 +409,24 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
 
         <div className="flex items-center gap-2 shrink-0">
           {!autoSync.profile ? (
-            <button
-              type="button"
-              onClick={() => void autoSync.signIn()}
-              disabled={autoSync.isSigningIn || !autoSync.isOnline}
-              className="h-[34px] px-3.5 rounded bg-white hover:bg-slate-50 border border-[#CBD5E1] text-slate-900 text-xs font-semibold inline-flex items-center gap-2 shadow-xs disabled:opacity-60"
-            >
-              <GoogleGLogo className="w-4 h-4" />
-              <span>{autoSync.isSigningIn ? 'Connecting...' : 'Sign in with Google'}</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => void autoSync.signIn()}
+                disabled={autoSync.isSigningIn || (!autoSync.isOnline && autoSync.isSupabaseConfigured)}
+                className="h-[34px] px-3.5 rounded bg-white hover:bg-slate-50 border border-[#CBD5E1] text-slate-900 text-xs font-semibold inline-flex items-center gap-2 shadow-xs disabled:opacity-60"
+              >
+                <GoogleGLogo className="w-4 h-4" />
+                <span>{autoSync.isSigningIn ? 'Connecting...' : 'Sign in with Google'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={autoSync.openOnboardingModal}
+                className="h-[34px] px-3 rounded bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-semibold"
+              >
+                Create / Join Shop
+              </button>
+            </>
           ) : (
             <>
               <button
@@ -397,9 +438,7 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
                 <RefreshCw
                   className={`w-3.5 h-3.5 ${autoSync.syncState === 'syncing' ? 'animate-spin' : ''}`}
                 />
-                <span>
-                  {autoSync.syncState === 'needs_token' ? 'Resume Drive Sync' : 'Sync Now'}
-                </span>
+                <span>Sync Now</span>
               </button>
               <button
                 type="button"
@@ -412,6 +451,15 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* STAFF & COUNTER ACCESS (UNLIMITED INVITE CODES + LIVE PERMISSION SWITCHES) */}
+      <StaffAccessPanel
+        settings={settings}
+        shopRole={shopRole}
+        permissions={permissions}
+        autoSync={autoSync}
+        onNotify={notify}
+      />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
         {/* CARD 1: PORTABLE PEN-DRIVE DELTA MERGE & AUTO-WIPE */}
@@ -628,56 +676,57 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
               </div>
             </div>
             <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                Device Bill Prefix (Collision-Free)
+              </label>
+              <input
+                type="text"
+                maxLength={6}
+                value={deviceVoucherPrefix}
+                onChange={(e) => setDeviceVoucherPrefix(e.target.value.toUpperCase())}
+                placeholder="OWN- / C1- / C2- / ACC-"
+                className="w-full h-[34px] px-2 text-xs font-mono uppercase border border-[#CBD5E1] rounded"
+              />
+            </div>
+            <div>
               <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Sync Backend</label>
               <select
                 value={provider}
                 onChange={(e) => setProvider(e.target.value as SyncConfig['provider'])}
                 className="w-full h-[34px] px-2 text-xs border border-[#CBD5E1] rounded bg-white"
               >
-                <option value="google_drive">Google Drive AppData (Default — Zero Server)</option>
-                <option value="supabase">Supabase Realtime (PostgREST + WebSocket)</option>
+                <option value="supabase">Supabase Realtime (Default — Env Configured)</option>
                 <option value="pocketbase">Self-Hosted PocketBase (HTTP + SSE)</option>
                 <option value="lan_peer">Local Wi-Fi LAN Peer (Android/PC)</option>
-                <option value="none">100% Offline Only</option>
+                <option value="none">100% Offline Only (Dexie.js)</option>
               </select>
             </div>
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
-                {provider === 'google_drive'
-                  ? 'Google Drive Scope'
-                  : provider === 'lan_peer'
-                    ? 'LAN Peer URL'
-                    : 'Server Endpoint URL'}
-              </label>
-              {provider === 'google_drive' ? (
-                <input
-                  type="text"
-                  readOnly
-                  value="Private appDataFolder (Zero Server)"
-                  className="w-full h-[34px] px-2 text-xs font-mono border border-[#CBD5E1] rounded bg-slate-50 text-slate-600"
-                />
-              ) : (
-                <input
-                  type="text"
-                  value={provider === 'lan_peer' ? lanPeerUrl : endpointUrl}
-                  onChange={(e) =>
-                    provider === 'lan_peer' ? setLanPeerUrl(e.target.value) : setEndpointUrl(e.target.value)
-                  }
-                  placeholder={provider === 'lan_peer' ? 'http://192.168.1.42:8787' : 'https://pb.yourshop.in'}
-                  className="w-full h-[34px] px-2 text-xs font-mono border border-[#CBD5E1] rounded"
-                />
-              )}
-            </div>
-            {provider !== 'google_drive' && provider !== 'none' && (
-              <div className="col-span-2">
-                <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">API Key / Auth Token (Optional)</label>
-                <input
-                  type="password"
-                  value={apiKeyOrToken}
-                  onChange={(e) => setApiKeyOrToken(e.target.value)}
-                  className="w-full h-[34px] px-2 text-xs font-mono border border-[#CBD5E1] rounded"
-                />
-              </div>
+            {provider !== 'supabase' && provider !== 'none' && (
+              <>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                    {provider === 'lan_peer' ? 'LAN Peer URL' : 'Server Endpoint URL'}
+                  </label>
+                  <input
+                    type="text"
+                    value={provider === 'lan_peer' ? lanPeerUrl : endpointUrl}
+                    onChange={(e) =>
+                      provider === 'lan_peer' ? setLanPeerUrl(e.target.value) : setEndpointUrl(e.target.value)
+                    }
+                    placeholder={provider === 'lan_peer' ? 'http://192.168.1.42:8787' : 'https://pb.yourshop.in'}
+                    className="w-full h-[34px] px-2 text-xs font-mono border border-[#CBD5E1] rounded"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">API Key / Auth Token (Optional)</label>
+                  <input
+                    type="password"
+                    value={apiKeyOrToken}
+                    onChange={(e) => setApiKeyOrToken(e.target.value)}
+                    className="w-full h-[34px] px-2 text-xs font-mono border border-[#CBD5E1] rounded"
+                  />
+                </div>
+              </>
             )}
             <div className="col-span-2 flex flex-wrap items-center gap-4 pt-0.5 text-xs">
               <label className="inline-flex items-center gap-1.5 font-medium text-slate-700 cursor-pointer">

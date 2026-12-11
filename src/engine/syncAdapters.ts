@@ -118,11 +118,14 @@ export function buildDriveDeltaFileName(deviceId: string, timestamp: number): st
 export function outboxRecordToEnvelope(rec: SyncOutboxRecord): SyncEnvelope {
   return {
     id: `${rec.entity_type}:${rec.entity_id}`,
+    shop_id: rec.shop_id,
     entity_type: rec.entity_type,
     entity_id: rec.entity_id,
     updated_at: rec.updated_at,
     device_id: rec.device_id,
     user_id: rec.user_id,
+    actor_email: rec.actor_email,
+    actor_role: rec.actor_role,
     is_deleted: Boolean(rec.is_deleted),
     payload: rec.payload,
     sync_status: rec.sync_status,
@@ -130,12 +133,13 @@ export function outboxRecordToEnvelope(rec: SyncOutboxRecord): SyncEnvelope {
 }
 
 /**
- * Safely validates and extracts SyncEnvelopes from a downloaded Google Drive delta file,
- * enforcing user_id account isolation and entity_type allowlisting.
+ * Safely validates and extracts SyncEnvelopes from an external or cloud delta payload,
+ * enforcing user_id / shop_id isolation and entity_type allowlisting.
  */
 export function parseDeltaBatchPayload(
   raw: unknown,
-  expectedUserId?: string
+  expectedUserId?: string,
+  expectedShopId?: string
 ): SyncEnvelope[] {
   if (!raw || typeof raw !== 'object') return [];
   const obj = raw as Partial<DriveDeltaBatchFile> & { events?: SyncEnvelope[] };
@@ -153,6 +157,11 @@ export function parseDeltaBatchPayload(
     if (typeof rec.updated_at !== 'number' || !Number.isFinite(rec.updated_at)) continue;
     if (!rec.payload || typeof rec.payload !== 'object') continue;
 
+    // Enforce shop isolation when expectedShopId is specified
+    if (expectedShopId && rec.shop_id && rec.shop_id !== expectedShopId) {
+      continue;
+    }
+
     // Enforce account isolation when both sides specify a user_id
     if (expectedUserId && rec.user_id && rec.user_id !== expectedUserId) {
       continue;
@@ -164,11 +173,14 @@ export function parseDeltaBatchPayload(
 
     result.push({
       id: `${rec.entity_type}:${entityId}`,
+      shop_id: typeof rec.shop_id === 'string' ? rec.shop_id : expectedShopId,
       entity_type: rec.entity_type,
       entity_id: entityId,
       updated_at: rec.updated_at,
       device_id: typeof rec.device_id === 'string' ? rec.device_id : 'REMOTE',
       user_id: typeof rec.user_id === 'string' ? rec.user_id : expectedUserId || '',
+      actor_email: typeof rec.actor_email === 'string' ? rec.actor_email : undefined,
+      actor_role: rec.actor_role,
       is_deleted: Boolean(rec.is_deleted),
       payload: rec.payload as Record<string, unknown>,
       sync_status: 'synced',
@@ -355,13 +367,10 @@ export async function runRemoteSync(
   const since = config.lastSyncedAt ?? 0;
   const dirty = localEvents.filter((e) => e.sync_status !== 'synced');
 
-  if (config.provider === 'none' || config.provider === 'google_drive') {
+  if (config.provider === 'none') {
     return {
       ok: false,
-      message:
-        config.provider === 'google_drive'
-          ? 'Google Drive sync runs via the Drive AppData adapter.'
-          : 'Select Google Drive, Supabase, PocketBase, or Local Wi-Fi LAN Peer to run live sync.',
+      message: 'Select Supabase Realtime, PocketBase, or Local Wi-Fi LAN Peer to run live sync.',
       pulledEvents: [],
       pushedCount: 0,
     };

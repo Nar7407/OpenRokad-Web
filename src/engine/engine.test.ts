@@ -889,5 +889,146 @@ test('Auto-Sync Engine: deterministic LWW device_id tie-break, Drive delta parsi
   assert.equal(validateHttpEndpointUrl('file:///etc/passwd'), null);
 });
 
+test('Multi-User Shop RBAC: 4-role permissions, live revocation, collision-free prefixes, invite codes & shop_id isolation', async () => {
+  const {
+    getDefaultPermissionsForRole,
+    resolveEffectiveAccess,
+    canAccessModule,
+    getDeviceVoucherPrefix,
+    buildPrefixedVoucherNo,
+    generateInviteCode,
+    normalizeInviteCode,
+    isValidInviteCodeFormat,
+    buildWhatsAppInviteUrl,
+  } = await import('./rbac');
+  const { parseDeltaBatchPayload } = await import('./syncAdapters');
+
+  // 1. Default 4-role matrix
+  const ownerPerms = getDefaultPermissionsForRole('OWNER');
+  assert.equal(ownerPerms.canManageStaff, true);
+  assert.equal(ownerPerms.canDeleteBills, true);
+  assert.equal(ownerPerms.canViewGST, true);
+
+  const counterPerms = getDefaultPermissionsForRole('COUNTER_OPERATOR');
+  assert.equal(counterPerms.canEditBills, false);
+  assert.equal(counterPerms.canDeleteBills, false);
+  assert.equal(counterPerms.canEditPurchaseRate, false);
+  assert.equal(counterPerms.canViewGST, false);
+  assert.equal(counterPerms.canViewProfit, false);
+  assert.equal(counterPerms.canManageStaff, false);
+
+  const accPerms = getDefaultPermissionsForRole('ACCOUNTANT');
+  assert.equal(accPerms.canViewGST, true);
+  assert.equal(accPerms.canViewProfit, true);
+  assert.equal(accPerms.canManageStaff, false);
+
+  const mgrPerms = getDefaultPermissionsForRole('MANAGER');
+  assert.equal(mgrPerms.canEditBills, true);
+  assert.equal(mgrPerms.canDeleteBills, false);
+  assert.equal(mgrPerms.canEditPurchaseRate, true);
+
+  // 2. Module guards for COUNTER_OPERATOR vs OWNER
+  assert.equal(canAccessModule('reports', counterPerms, 'COUNTER_OPERATOR').allowed, false);
+  assert.equal(canAccessModule('purchase', counterPerms, 'COUNTER_OPERATOR').allowed, false);
+  assert.equal(canAccessModule('tools', counterPerms, 'COUNTER_OPERATOR').allowed, false);
+  assert.equal(canAccessModule('sale', counterPerms, 'COUNTER_OPERATOR').allowed, true);
+  assert.equal(canAccessModule('rokad', counterPerms, 'COUNTER_OPERATOR').allowed, true);
+  assert.equal(canAccessModule('reports', ownerPerms, 'OWNER').allowed, true);
+
+  // 3. Live permission toggle & revocation override
+  const revoked = resolveEffectiveAccess(
+    {
+      member_id: 'm1',
+      shop_id: 'shop_1',
+      shop_name: 'Sharma Traders',
+      user_id: 'u2',
+      email: 'raju@gmail.com',
+      display_name: 'Raju',
+      role: 'COUNTER_OPERATOR',
+      device_prefix: 'C1-',
+      is_active: false,
+      permissions: { ...counterPerms, canGiveDiscount: false },
+    },
+    {
+      id: 'local_1',
+      name: 'Owner',
+      role: 'Owner',
+      shopRole: 'OWNER',
+      pin: '',
+      canCreate: true,
+      canEdit: true,
+      canDelete: true,
+      canViewReports: true,
+      canManageSettings: true,
+    }
+  );
+  assert.equal(revoked.isRevoked, true);
+  assert.equal(revoked.permissions.canGiveDiscount, false);
+
+  // 4. Collision-free device prefixes (OWN-, C1-, C2-, ACC-)
+  assert.equal(getDeviceVoucherPrefix('OWNER', 'DEV-1'), 'OWN-');
+  assert.equal(getDeviceVoucherPrefix('ACCOUNTANT', 'DEV-1'), 'ACC-');
+  assert.equal(getDeviceVoucherPrefix('COUNTER_OPERATOR', 'DEV-1', 'c2'), 'C2-');
+  const nextCounterBill = buildPrefixedVoucherNo('C1-', 'INV/', ['OWN-INV/005', 'C1-INV/002', 'C2-INV/009']);
+  assert.equal(nextCounterBill, 'C1-INV/003');
+  const nextOwnerBill = buildPrefixedVoucherNo('OWN-', 'INV/', ['OWN-INV/005', 'C1-INV/002']);
+  assert.equal(nextOwnerBill, 'OWN-INV/006');
+
+  // 5. Unlimited 6-char invite code format & WhatsApp share URL
+  const code = generateInviteCode();
+  assert.equal(code.length, 6);
+  assert.equal(isValidInviteCodeFormat(code), true);
+  assert.equal(normalizeInviteCode(' ab-34 cd '), 'AB34CD');
+  assert.equal(isValidInviteCodeFormat('12'), false);
+  const waUrl = buildWhatsAppInviteUrl('Sharma Kirana', code, 'COUNTER_OPERATOR', 'https://shop.example.com');
+  assert.ok(waUrl.startsWith('https://wa.me/?text='));
+  assert.ok(waUrl.includes(encodeURIComponent(code)));
+
+  // 6. Strict shop_id isolation in delta batch parsing
+  const shopParsed = parseDeltaBatchPayload(
+    {
+      format: 'openrokad_delta_v1',
+      device_id: 'C2-PC',
+      user_id: 'staff_uid',
+      shop_id: 'shop_A',
+      created_at: 1733900000005,
+      count: 2,
+      deltas: [
+        {
+          id: 'out_same_shop',
+          entity_type: 'invoice',
+          entity_id: 'inv_1',
+          updated_at: 2000,
+          device_id: 'C2-PC',
+          user_id: 'staff_uid',
+          shop_id: 'shop_A',
+          actor_email: 'raju@gmail.com',
+          actor_role: 'COUNTER_OPERATOR',
+          is_deleted: false,
+          payload: { id: 'inv_1', invoiceNo: 'C2-INV/001' },
+          sync_status: 'pending',
+        },
+        {
+          id: 'out_other_shop',
+          entity_type: 'invoice',
+          entity_id: 'inv_2',
+          updated_at: 2000,
+          device_id: 'C9-PC',
+          user_id: 'intruder_uid',
+          shop_id: 'shop_B',
+          is_deleted: false,
+          payload: { id: 'inv_2', invoiceNo: 'C9-INV/001' },
+          sync_status: 'pending',
+        },
+      ],
+    },
+    undefined,
+    'shop_A'
+  );
+  assert.equal(shopParsed.length, 1);
+  assert.equal(shopParsed[0].entity_id, 'inv_1');
+  assert.equal(shopParsed[0].shop_id, 'shop_A');
+});
+
 
 

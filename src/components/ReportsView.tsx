@@ -24,6 +24,7 @@ import type {
   Language,
   Party,
   RokadEntry,
+  ShopMemberPermissions,
   TdsEntry,
   UserRoleProfile,
 } from '../types/models';
@@ -56,6 +57,7 @@ interface ReportsViewProps {
   notation: AccountingNotation;
   settings: CompanySettings;
   activeUser: UserRoleProfile;
+  permissions?: ShopMemberPermissions;
   parties: Party[];
   items: InventoryItem[];
   invoices: Invoice[];
@@ -83,6 +85,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   notation,
   settings,
   activeUser,
+  permissions,
   parties,
   items,
   invoices,
@@ -91,7 +94,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   journals,
   onOpenBahiPrint,
 }) => {
-  const [activeTab, setActiveTab] = useState<ReportTab>('tax_trading');
+  const canViewGST = permissions?.canViewGST !== false;
+  const canViewProfit = permissions?.canViewProfit !== false;
+  const [activeTab, setActiveTab] = useState<ReportTab>(
+    canViewProfit ? 'tax_trading' : canViewGST ? 'gst' : 'daybook'
+  );
   const [pnlMode, setPnlMode] = useState<'summary' | 'day' | 'item' | 'party'>('summary');
   const [selectedPartyId, setSelectedPartyId] = useState<string>(
     parties.find((p) => !p.is_deleted && p.role !== 'expense_ledger')?.id ?? ''
@@ -347,17 +354,21 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     };
   }, [trialBalance, stockVal, pnl, lang]);
 
-  const tabs: Array<{ id: ReportTab; label: string; icon: React.ReactNode }> = [
-    { id: 'tax_trading', label: 'Tax-Wise Trading', icon: <FileSpreadsheet className="w-3.5 h-3.5" /> },
-    { id: 'pnl', label: 'P&L Statement', icon: <TrendingUp className="w-3.5 h-3.5" /> },
-    { id: 'gst', label: 'GSTR-1 / 3B / RCM', icon: <FileCheck2 className="w-3.5 h-3.5" /> },
-    { id: 'gstr2b', label: 'GSTR-2A / 2B Match', icon: <CheckCircle2 className="w-3.5 h-3.5" /> },
-    { id: 'tds', label: 'Auto TDS', icon: <Percent className="w-3.5 h-3.5" /> },
-    { id: 'brs', label: 'Bank Reco (BRS)', icon: <Landmark className="w-3.5 h-3.5" /> },
-    { id: 'party_ledger', label: isWestern ? 'Account Ledger' : 'Party Khata', icon: <BookOpen className="w-3.5 h-3.5" /> },
-    { id: 'daybook', label: 'Day Book', icon: <Building2 className="w-3.5 h-3.5" /> },
-    { id: 'final_ac', label: 'Trial Bal & B/S', icon: <Scale className="w-3.5 h-3.5" /> },
+  const allTabs: Array<{ id: ReportTab; label: string; icon: React.ReactNode; allowed: boolean }> = [
+    { id: 'tax_trading', label: 'Tax-Wise Trading', icon: <FileSpreadsheet className="w-3.5 h-3.5" />, allowed: canViewProfit },
+    { id: 'pnl', label: 'P&L Statement', icon: <TrendingUp className="w-3.5 h-3.5" />, allowed: canViewProfit },
+    { id: 'gst', label: 'GSTR-1 / 3B / RCM', icon: <FileCheck2 className="w-3.5 h-3.5" />, allowed: canViewGST },
+    { id: 'gstr2b', label: 'GSTR-2A / 2B Match', icon: <CheckCircle2 className="w-3.5 h-3.5" />, allowed: canViewGST },
+    { id: 'tds', label: 'Auto TDS', icon: <Percent className="w-3.5 h-3.5" />, allowed: canViewGST },
+    { id: 'brs', label: 'Bank Reco (BRS)', icon: <Landmark className="w-3.5 h-3.5" />, allowed: canViewGST || canViewProfit },
+    { id: 'party_ledger', label: isWestern ? 'Account Ledger' : 'Party Khata', icon: <BookOpen className="w-3.5 h-3.5" />, allowed: true },
+    { id: 'daybook', label: 'Day Book', icon: <Building2 className="w-3.5 h-3.5" />, allowed: true },
+    { id: 'final_ac', label: 'Trial Bal & B/S', icon: <Scale className="w-3.5 h-3.5" />, allowed: canViewProfit },
   ];
+  const tabs = allTabs.filter((t) => t.allowed);
+  const effectiveTab: ReportTab = tabs.some((t) => t.id === activeTab)
+    ? activeTab
+    : (tabs[0]?.id ?? 'daybook');
 
   return (
     <div className="flex flex-col h-full bg-[#F1F5F9] text-slate-900 overflow-hidden">
@@ -369,7 +380,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               key={tab.id}
               onClick={() => setActiveTab(tab.id)}
               className={`h-[30px] px-2.5 rounded text-xs font-semibold flex items-center gap-1.5 border transition-colors ${
-                activeTab === tab.id
+                effectiveTab === tab.id
                   ? 'bg-[#0F172A] text-white border-[#0F172A]'
                   : 'bg-slate-50 text-slate-700 border-[#CBD5E1] hover:bg-slate-100'
               }`}
@@ -383,7 +394,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           {onOpenBahiPrint && (
             <button
               type="button"
-              onClick={() => onOpenBahiPrint(activeTab === 'daybook' ? 'daybook_rokad' : 'rokad_panna')}
+              onClick={() => onOpenBahiPrint(effectiveTab === 'daybook' ? 'daybook_rokad' : 'rokad_panna')}
               className="h-[30px] px-2.5 rounded bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5"
             >
               <Printer className="w-3.5 h-3.5" />
@@ -404,7 +415,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       {/* Scrollable Report Body */}
       <div className="flex-1 overflow-auto p-3 space-y-3">
         {/* 1. ZERO-SUBLEDGER TAX-WISE TRADING ACCOUNT */}
-        {activeTab === 'tax_trading' && (
+        {effectiveTab === 'tax_trading' && (
           <div className="space-y-3">
             <div className="bg-white border border-[#CBD5E1] rounded overflow-hidden">
               <div className="px-3 py-2 bg-slate-50 border-b border-[#CBD5E1] flex items-center justify-between">
@@ -525,7 +536,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         )}
 
         {/* 2. PROFIT & LOSS STATEMENT */}
-        {activeTab === 'pnl' && (
+        {effectiveTab === 'pnl' && (
           <div className="space-y-3">
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
               <div className="bg-white border border-[#CBD5E1] rounded p-2.5">
@@ -695,7 +706,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         )}
 
         {/* 3. GSTR-1 / 3B & MONTHLY RCM AUTO-POSTING */}
-        {activeTab === 'gst' && (
+        {effectiveTab === 'gst' && (
           <div className="space-y-3">
             <div className="bg-white border border-[#CBD5E1] rounded p-3 flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -795,7 +806,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         )}
 
         {/* 4. GSTR-2A / 2B RECONCILIATION */}
-        {activeTab === 'gstr2b' && (
+        {effectiveTab === 'gstr2b' && (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
             <div className="bg-white border border-[#CBD5E1] rounded p-3 flex flex-col gap-2">
               <div className="text-xs font-bold uppercase text-slate-700">Paste Portal GSTR-2A / 2B JSON</div>
@@ -869,7 +880,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         )}
 
         {/* 5. AUTO TDS REGISTER & RECALCULATION */}
-        {activeTab === 'tds' && (
+        {effectiveTab === 'tds' && (
           <div className="space-y-3">
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
               {/* New TDS Entry */}
@@ -1030,7 +1041,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         )}
 
         {/* 6. AUTO BANK RECONCILIATION (BRS) */}
-        {activeTab === 'brs' && (
+        {effectiveTab === 'brs' && (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
             <div className="bg-white border border-[#CBD5E1] rounded p-3 flex flex-col gap-2">
               <div className="text-xs font-bold uppercase text-slate-700">Bank Statement CSV (Date,Desc,Ref,Dr,Cr)</div>
@@ -1098,7 +1109,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         )}
 
         {/* 7. PARTY LEDGER / KHATA STATEMENT */}
-        {activeTab === 'party_ledger' && (
+        {effectiveTab === 'party_ledger' && (
           <div className="bg-white border border-[#CBD5E1] rounded overflow-hidden">
             <div className="px-3 py-2 bg-slate-50 border-b border-[#CBD5E1] flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -1168,7 +1179,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         )}
 
         {/* 8. DAY BOOK */}
-        {activeTab === 'daybook' && (
+        {effectiveTab === 'daybook' && (
           <div className="bg-white border border-[#CBD5E1] rounded overflow-hidden">
             <div className="px-3 py-2 bg-slate-50 border-b border-[#CBD5E1] text-xs font-bold uppercase text-slate-700">
               Complete Day Book ({journals.length} Balanced Journal Vouchers)
@@ -1203,7 +1214,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         )}
 
         {/* 9. TRIAL BALANCE & BALANCE SHEET */}
-        {activeTab === 'final_ac' && (
+        {effectiveTab === 'final_ac' && (
           <div className="space-y-3">
             <div className="bg-white border border-[#CBD5E1] rounded overflow-hidden">
               <div className="px-3 py-2 bg-slate-50 border-b border-[#CBD5E1] flex items-center justify-between">

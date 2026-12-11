@@ -21,6 +21,7 @@ import type {
   Language,
   Party,
   RokadEntry,
+  ShopRole,
   UchantiEntry,
   UchantiSettlementMode,
   UserRoleProfile,
@@ -29,6 +30,7 @@ import {
   computeMonthWiseDayBook,
   computeRokadCashForDate,
 } from '../engine/accounting';
+import { buildPrefixedVoucherNo } from '../engine/rbac';
 import {
   deleteRokadEntry,
   generateId,
@@ -53,6 +55,9 @@ interface RokadPannaViewProps {
   notation: AccountingNotation;
   settings: CompanySettings;
   activeUser: UserRoleProfile;
+  shopRole?: ShopRole;
+  actorEmail?: string;
+  deviceVoucherPrefix?: string;
   parties: Party[];
   rokadEntries: RokadEntry[];
   holaytiEntries: HolaytiEntry[];
@@ -68,6 +73,9 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
   notation,
   settings,
   activeUser,
+  shopRole = 'OWNER',
+  actorEmail,
+  deviceVoucherPrefix = 'OWN-',
   parties,
   rokadEntries,
   holaytiEntries,
@@ -238,12 +246,15 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
       return;
     }
     try {
-      const nextNum = jamaRows.length + 1;
+      const jamaNos = rokadEntries
+        .filter((r) => !r.is_deleted && r.side === 'jama' && r.voucherNo)
+        .map((r) => r.voucherNo as string);
+      const nextVoucherNo = buildPrefixedVoucherNo(deviceVoucherPrefix, 'JV/', jamaNos);
       await saveRokadEntry({
         id: editingJamaId ?? generateId('rkd'),
         voucherNo: editingJamaId
-          ? jamaRows.find((r) => r.id === editingJamaId)?.voucherNo ?? `JV-${nextNum}`
-          : `JV-${String(nextNum).padStart(2, '0')}`,
+          ? jamaRows.find((r) => r.id === editingJamaId)?.voucherNo ?? nextVoucherNo
+          : nextVoucherNo,
         date: selectedDate,
         side: 'jama',
         partyId: party.id,
@@ -255,6 +266,9 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
         interestExpenseLabel: intr > 0 ? 'Interest / Charges' : '',
         paymentChannel: jMode,
         narration: jNarration.trim(),
+        actor_email: actorEmail || activeUser.email || undefined,
+        actor_role: shopRole,
+        device_prefix: deviceVoucherPrefix,
         updated_at: Date.now(),
       });
       setEditingJamaId(null);
@@ -289,12 +303,15 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
       return;
     }
     try {
-      const nextNum = naamRows.length + 1;
+      const naamNos = rokadEntries
+        .filter((r) => !r.is_deleted && r.side === 'naam' && r.voucherNo)
+        .map((r) => r.voucherNo as string);
+      const nextVoucherNo = buildPrefixedVoucherNo(deviceVoucherPrefix, 'NV/', naamNos);
       await saveRokadEntry({
         id: editingNaamId ?? generateId('rkd'),
         voucherNo: editingNaamId
-          ? naamRows.find((r) => r.id === editingNaamId)?.voucherNo ?? `NV-${nextNum}`
-          : `NV-${String(nextNum).padStart(2, '0')}`,
+          ? naamRows.find((r) => r.id === editingNaamId)?.voucherNo ?? nextVoucherNo
+          : nextVoucherNo,
         date: selectedDate,
         side: 'naam',
         partyId: party.id,
@@ -306,6 +323,9 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
         interestExpenseLabel: expDiff > 0 ? 'Shop Expense / Diff' : '',
         paymentChannel: nMode,
         narration: nNarration.trim(),
+        actor_email: actorEmail || activeUser.email || undefined,
+        actor_role: shopRole,
+        device_prefix: deviceVoucherPrefix,
         updated_at: Date.now(),
       });
       setEditingNaamId(null);
