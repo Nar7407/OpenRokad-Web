@@ -38,6 +38,7 @@ import {
   saveRokadEntry,
   saveUchantiEntry,
   settleUchantiEntry,
+  swapRokadEntrySide,
   transferRokadDayEntries,
 } from '../db/database';
 import {
@@ -365,6 +366,24 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
     }
   }
 
+  async function handleSwapSide(row: RokadEntry) {
+    setActionError('');
+    if (!activeUser.canEdit) {
+      setActionError(`Role "${activeUser.role}" cannot swap Jama/Naam side.`);
+      return;
+    }
+    try {
+      const swapped = await swapRokadEntrySide(row.id);
+      if (swapped) {
+        setTransferFeedback(
+          `Swapped "${swapped.partyName}" (${formatINR(swapped.cashAmount)}) to ${swapped.side === 'jama' ? 'JAMA (Cash In)' : 'NAAM (Cash Out)'} & queued sync.`
+        );
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to swap Jama/Naam side.');
+    }
+  }
+
   async function handleDeleteRow(row: RokadEntry) {
     setActionError('');
     if (!activeUser.canDelete) {
@@ -641,12 +660,26 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
         </div>
       )}
 
+      {transferFeedback && !showTransferModal && (
+        <div role="status" className="bg-[#ECFDF5] border border-emerald-200 text-[#047857] px-3 py-1.5 rounded text-xs font-medium flex items-center justify-between gap-2">
+          <span>{transferFeedback}</span>
+          <button
+            type="button"
+            onClick={() => setTransferFeedback('')}
+            aria-label="Dismiss notice"
+            className="text-emerald-700 hover:text-emerald-950"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* VIEW 1: AUTHENTIC SIDE-BY-SIDE TWO-COLUMN ROKAD PANNA */}
       {subView === 'rokad' && (
         <div className="bg-white border border-[#CBD5E1] rounded overflow-hidden">
           <div className="grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-[#CBD5E1]">
             {/* LEFT HALF — JAMA (जमा / Cash Receipts) */}
-            <div className="flex flex-col">
+            <div className="flex flex-col min-w-0">
               <div className="px-3 py-2 bg-[#ECFDF5] border-b border-[#CBD5E1] flex items-center justify-between">
                 <span className="text-xs font-bold text-[#047857] tracking-tight">
                   {jamaHeading}
@@ -657,15 +690,15 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
               </div>
 
               <div className="overflow-x-auto flex-1">
-                <table className="w-full text-left border-collapse text-xs">
+                <table className="w-full table-fixed text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-slate-50 border-b border-[#CBD5E1] text-[11px] font-semibold text-slate-600 h-[32px]">
-                      <th className="px-2 w-[64px] border-r border-slate-200">Vch #</th>
+                      <th className="px-1.5 w-[64px] border-r border-slate-200">Vch #</th>
                       <th className="px-2 border-r border-slate-200">Party / Account</th>
-                      <th className="px-1.5 w-[64px] border-r border-slate-200">Mode</th>
-                      <th className="px-2 w-[78px] text-right border-r border-slate-200">Discount</th>
-                      <th className="px-2 w-[108px] text-right border-r border-slate-200">Amount (₹)</th>
-                      <th className="px-1 w-[58px] text-center" aria-label="Row actions" />
+                      <th className="px-1 w-[56px] border-r border-slate-200">Mode</th>
+                      <th className="px-1.5 w-[64px] text-right border-r border-slate-200">Disc</th>
+                      <th className="px-1.5 w-[86px] text-right border-r border-slate-200">Amount (₹)</th>
+                      <th className="px-1 w-[84px] text-center" aria-label="Row actions" />
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
@@ -710,6 +743,15 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                           {formatINR(row.cashAmount, false)}
                         </td>
                         <td className="px-1 text-center whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => void handleSwapSide(row)}
+                            title="Swap Jama ↔ Naam"
+                            aria-label={`Swap Jama/Naam for ${row.partyName}`}
+                            className="p-1 text-amber-700 hover:text-amber-900 hover:bg-amber-50 rounded"
+                          >
+                            <ArrowLeftRight className="w-3 h-3" />
+                          </button>
                           <button
                             type="button"
                             onClick={() => setAttachTarget(row)}
@@ -891,7 +933,7 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
             </div>
 
             {/* RIGHT HALF — NAAM (नाम / Cash Payments) */}
-            <div className="flex flex-col">
+            <div className="flex flex-col min-w-0">
               <div className="px-3 py-2 bg-[#FEF2F2] border-b border-[#CBD5E1] flex items-center justify-between">
                 <span className="text-xs font-bold text-[#B91C1C] tracking-tight">
                   {naamHeading}
@@ -902,15 +944,15 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
               </div>
 
               <div className="overflow-x-auto flex-1">
-                <table className="w-full text-left border-collapse text-xs">
+                <table className="w-full table-fixed text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-slate-50 border-b border-[#CBD5E1] text-[11px] font-semibold text-slate-600 h-[32px]">
-                      <th className="px-2 w-[64px] border-r border-slate-200">Vch #</th>
+                      <th className="px-1.5 w-[64px] border-r border-slate-200">Vch #</th>
                       <th className="px-2 border-r border-slate-200">Party / Account</th>
-                      <th className="px-1.5 w-[64px] border-r border-slate-200">Mode</th>
-                      <th className="px-2 w-[78px] text-right border-r border-slate-200">Exp/Diff</th>
-                      <th className="px-2 w-[108px] text-right border-r border-slate-200">Amount (₹)</th>
-                      <th className="px-1 w-[58px] text-center" aria-label="Row actions" />
+                      <th className="px-1 w-[56px] border-r border-slate-200">Mode</th>
+                      <th className="px-1.5 w-[64px] text-right border-r border-slate-200">Exp/Diff</th>
+                      <th className="px-1.5 w-[86px] text-right border-r border-slate-200">Amount (₹)</th>
+                      <th className="px-1 w-[84px] text-center" aria-label="Row actions" />
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
@@ -943,6 +985,15 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                           {formatINR(row.cashAmount, false)}
                         </td>
                         <td className="px-1 text-center whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => void handleSwapSide(row)}
+                            title="Swap Naam ↔ Jama"
+                            aria-label={`Swap Jama/Naam for ${row.partyName}`}
+                            className="p-1 text-amber-700 hover:text-amber-900 hover:bg-amber-50 rounded"
+                          >
+                            <ArrowLeftRight className="w-3 h-3" />
+                          </button>
                           <button
                             type="button"
                             onClick={() => setAttachTarget(row)}

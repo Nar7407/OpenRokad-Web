@@ -11,6 +11,7 @@ import {
   parseTalpatiExpression,
   round2,
 } from './talpati';
+import { buildTalpatiMarka } from './ezyParity';
 
 /**
  * Parses and applies cascading multi-tier discounts like "5+3+1" or "10 + 2.5".
@@ -68,9 +69,11 @@ export interface LineCalcInput {
   item: InventoryItem;
   godownId: string;
   batchNo?: string;
+  serialNumbers?: string[];
   variantLabel?: string;
   isReturn: boolean;
   qtyInput: string;
+  marka?: string;
   unitUsed: 'primary' | 'secondary' | 'quintal';
   packetCount?: number;
   weightKg?: number;
@@ -84,7 +87,7 @@ export interface LineCalcInput {
 /**
  * Computes a complete InvoiceLine with Talpati, Multi-unit / Quintal,
  * cascading discounts, Tax-Inclusive / Tax-Exclusive, CGST/SGST vs IGST, Cess,
- * and Return/Exchange sign inversion in a single bill.
+ * Service/Fixed-Asset flags, IMEI/Serial tracking, and Return/Exchange sign inversion in a single bill.
  */
 export function calculateInvoiceLine(input: LineCalcInput): InvoiceLine {
   const { item, unitUsed, isReturn, taxMode, isInterState } = input;
@@ -92,9 +95,14 @@ export function calculateInvoiceLine(input: LineCalcInput): InvoiceLine {
 
   let netQty = parsed.isValid ? parsed.totalQty : 0;
   let piecesCount = parsed.isValid ? parsed.pieces : 0;
-  let unitLabel = item.primaryUnit;
+  let unitLabel = item.isServiceItem ? (item.primaryUnit || 'SRV') : item.primaryUnit;
 
-  if (unitUsed === 'secondary') {
+  if (item.isServiceItem) {
+    if (netQty <= 0 && (!input.qtyInput || input.qtyInput.trim() === '')) {
+      netQty = 1;
+      piecesCount = 1;
+    }
+  } else if (unitUsed === 'secondary') {
     unitLabel = item.secondaryUnit;
   } else if (unitUsed === 'quintal') {
     unitLabel = 'QTL';
@@ -150,12 +158,19 @@ export function calculateInvoiceLine(input: LineCalcInput): InvoiceLine {
     sgstAmount = round2((absGst - half) * sign);
   }
 
-  const baseUnitDelta = convertToBaseStockUnits(
-    unitUsed,
-    netQty,
-    item.conversionFactor,
-    input.weightKg
-  ) * sign;
+  const baseUnitDelta =
+    item.isServiceItem || item.isFixedAsset
+      ? 0
+      : convertToBaseStockUnits(
+          unitUsed,
+          netQty,
+          item.conversionFactor,
+          input.weightKg
+        ) * sign;
+
+  const cleanedSerials = (input.serialNumbers ?? [])
+    .map((s) => s.trim())
+    .filter(Boolean);
 
   return {
     lineId: input.lineId,
@@ -165,9 +180,13 @@ export function calculateInvoiceLine(input: LineCalcInput): InvoiceLine {
     hsnCode: item.hsnCode,
     godownId: input.godownId,
     batchNo: input.batchNo,
+    serialNumbers: cleanedSerials.length > 0 ? cleanedSerials : undefined,
     variantLabel: input.variantLabel,
+    isServiceItem: Boolean(item.isServiceItem),
+    isFixedAsset: Boolean(item.isFixedAsset),
     isReturn,
     qtyInput: input.qtyInput,
+    marka: buildTalpatiMarka(input.qtyInput, input.marka),
     piecesCount,
     unitUsed,
     unitLabel,
@@ -226,7 +245,11 @@ export function calculateInvoiceTotals(
   }
 
   const addLessTotal = round2(
-    (addLess.freight || 0) + (addLess.hamali || 0) + (addLess.packing || 0)
+    (addLess.freight || 0) +
+      (addLess.hamali || 0) +
+      (addLess.packing || 0) +
+      (addLess.mandiTax || 0) +
+      (addLess.brokerage || 0)
   );
   const rawGrand = round2(linesSum + addLessTotal);
   const roundedGrand = addLess.autoRoundOff ? Math.round(rawGrand) : rawGrand;
@@ -243,6 +266,32 @@ export function calculateInvoiceTotals(
     roundOffAmount,
     grandTotal: round2(roundedGrand),
   };
+}
+
+/**
+ * Computes Total Transport Weight (in Kg) across invoice lines for transport slips & Mandi bills.
+ */
+export function computeTotalTransportWeightKg(lines: InvoiceLine[]): number {
+  let totalKg = 0;
+  for (const line of lines) {
+    if (line.isServiceItem) continue;
+    const sign = line.isReturn ? -1 : 1;
+    if (line.weightKg && line.weightKg > 0) {
+      totalKg += line.weightKg * sign;
+      continue;
+    }
+    const unit = (line.unitLabel || '').trim().toUpperCase();
+    if (unit === 'KG' || unit === 'KGS' || unit === 'KILO') {
+      totalKg += line.netQty * sign;
+    } else if (unit === 'QTL' || unit === 'QUINTAL') {
+      totalKg += line.netQty * 100 * sign;
+    } else if (unit === 'G' || unit === 'GM' || unit === 'GMS' || unit === 'GRAM') {
+      totalKg += (line.netQty / 1000) * sign;
+    } else if (unit === 'TON' || unit === 'MT' || unit === 'TONNE') {
+      totalKg += line.netQty * 1000 * sign;
+    }
+  }
+  return round2(Math.max(0, totalKg));
 }
 
 /**

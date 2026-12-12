@@ -1,10 +1,12 @@
 import Dexie, { type Table } from 'dexie';
 import type {
+  AutoBackupSnapshot,
   BomRecipe,
   CompanySettings,
   Employee,
   Godown,
   GoogleUserProfile,
+  HoldBillCart,
   HolaytiEntry,
   InventoryItem,
   Invoice,
@@ -27,6 +29,7 @@ import type {
   UchantiSettlementMode,
 } from '../types/models';
 import { round3 } from '../engine/talpati';
+import { buildSwappedRokadEntry, MAX_HOLD_BILLS } from '../engine/ezyParity';
 
 const DEVICE_ID_KEY = 'khatapanna_device_id';
 const PROFILE_CACHE_KEY = 'khatapanna_google_profile_v1';
@@ -162,6 +165,9 @@ export class KhataPannaDB extends Dexie {
   tds_entries!: Table<TdsEntry, string>;
   reminders!: Table<TaskReminder, string>;
   settings!: Table<CompanySettings, string>;
+  hold_bills!: Table<HoldBillCart, string>;
+  draft_bills!: Table<HoldBillCart, string>;
+  auto_backups!: Table<AutoBackupSnapshot, string>;
 
   constructor() {
     super('KhataPannaOfflineDB');
@@ -253,6 +259,88 @@ export class KhataPannaDB extends Dexie {
       tds_entries: 'id, date, partyId, section, updated_at',
       reminders: 'id, dueDate, completed, updated_at',
       settings: 'id, updated_at',
+    });
+    this.version(6).stores({
+      sync_events: 'id, shop_id, entity_type, entity_id, updated_at, device_id, user_id, is_deleted, sync_status',
+      sync_outbox: 'id, shop_id, entity_type, entity_id, updated_at, device_id, user_id, is_deleted, sync_status',
+      sync_meta: 'id, updated_at',
+      sync_logs: 'id, timestamp, status',
+      staff_members: 'member_id, shop_id, email, role, is_active',
+      invite_codes: 'id, shop_id, code, role, is_active',
+      parties: 'id, name, alias, role, gstin, city, area, updated_at',
+      items: 'id, name, barcode, hsnCode, category, itemGroup, updated_at',
+      godowns: 'id, name, updated_at',
+      invoices: 'id, invoiceNo, type, date, partyId, updated_at',
+      rokad_entries: 'id, date, side, partyId, linkedInvoiceId, updated_at',
+      holayti_entries: 'id, date, side, head, updated_at',
+      uchanti_entries: 'id, date, holderName, status, updated_at',
+      stock_transfers: 'id, date, itemId, fromGodownId, toGodownId, updated_at',
+      bom_recipes: 'id, name, finishedItemId, updated_at',
+      production_runs: 'id, date, bomId, updated_at',
+      employees: 'id, name, wageBasis, updated_at',
+      salary_slips: 'id, month, date, employeeId, updated_at',
+      tds_entries: 'id, date, partyId, section, updated_at',
+      reminders: 'id, dueDate, completed, updated_at',
+      settings: 'id, updated_at',
+      hold_bills: 'id, slotIndex, updated_at',
+    });
+    this.version(7)
+      .stores({
+        sync_events: 'id, shop_id, entity_type, entity_id, updated_at, device_id, user_id, is_deleted, sync_status',
+        sync_outbox: 'id, shop_id, entity_type, entity_id, updated_at, device_id, user_id, is_deleted, sync_status',
+        sync_meta: 'id, updated_at',
+        sync_logs: 'id, timestamp, status',
+        staff_members: 'member_id, shop_id, email, role, is_active',
+        invite_codes: 'id, shop_id, code, role, is_active',
+        parties: 'id, name, alias, role, gstin, city, area, areaOrRoute, updated_at',
+        items: 'id, name, barcode, hsnCode, category, itemGroup, updated_at',
+        godowns: 'id, name, updated_at',
+        invoices: 'id, invoiceNo, type, date, partyId, updated_at',
+        rokad_entries: 'id, date, side, partyId, linkedInvoiceId, updated_at',
+        holayti_entries: 'id, date, side, head, updated_at',
+        uchanti_entries: 'id, date, holderName, status, updated_at',
+        stock_transfers: 'id, date, itemId, fromGodownId, toGodownId, updated_at',
+        bom_recipes: 'id, name, finishedItemId, updated_at',
+        production_runs: 'id, date, bomId, updated_at',
+        employees: 'id, name, wageBasis, updated_at',
+        salary_slips: 'id, month, date, employeeId, updated_at',
+        tds_entries: 'id, date, partyId, section, updated_at',
+        reminders: 'id, dueDate, completed, updated_at',
+        settings: 'id, updated_at',
+        hold_bills: 'id, slotIndex, updated_at',
+        draft_bills: 'id, slotIndex, updated_at',
+      })
+      .upgrade(async (tx) => {
+        const legacy = await tx.table('hold_bills').toArray();
+        if (legacy.length > 0) {
+          await tx.table('draft_bills').bulkPut(legacy);
+        }
+      });
+    this.version(8).stores({
+      sync_events: 'id, shop_id, entity_type, entity_id, updated_at, device_id, user_id, is_deleted, sync_status',
+      sync_outbox: 'id, shop_id, entity_type, entity_id, updated_at, device_id, user_id, is_deleted, sync_status',
+      sync_meta: 'id, updated_at',
+      sync_logs: 'id, timestamp, status',
+      staff_members: 'member_id, shop_id, email, role, is_active',
+      invite_codes: 'id, shop_id, code, role, is_active',
+      parties: 'id, name, alias, role, gstin, city, area, areaOrRoute, updated_at',
+      items: 'id, name, barcode, hsnCode, category, itemGroup, updated_at',
+      godowns: 'id, name, updated_at',
+      invoices: 'id, invoiceNo, type, date, partyId, updated_at',
+      rokad_entries: 'id, date, side, partyId, linkedInvoiceId, updated_at',
+      holayti_entries: 'id, date, side, head, updated_at',
+      uchanti_entries: 'id, date, holderName, status, updated_at',
+      stock_transfers: 'id, date, itemId, fromGodownId, toGodownId, updated_at',
+      bom_recipes: 'id, name, finishedItemId, updated_at',
+      production_runs: 'id, date, bomId, updated_at',
+      employees: 'id, name, wageBasis, updated_at',
+      salary_slips: 'id, month, date, employeeId, updated_at',
+      tds_entries: 'id, date, partyId, section, updated_at',
+      reminders: 'id, dueDate, completed, updated_at',
+      settings: 'id, updated_at',
+      hold_bills: 'id, slotIndex, updated_at',
+      draft_bills: 'id, slotIndex, updated_at',
+      auto_backups: 'id, date, createdAt',
     });
   }
 }
@@ -772,23 +860,113 @@ export async function transferRokadDayEntries(
   return moved;
 }
 
+/**
+ * One-click Swap Jama <-> Naam on a Rokad Panna row, syncing immediately via sync_events.
+ */
+export async function swapRokadEntrySide(entryId: string): Promise<RokadEntry | null> {
+  const existing = await db.rokad_entries.get(entryId);
+  if (!existing || existing.is_deleted) return null;
+  await assertNotFrozen(existing.date);
+  const swapped = buildSwappedRokadEntry(existing);
+  await db.transaction('rw', db.rokad_entries, db.sync_events, async () => {
+    await db.rokad_entries.put(swapped);
+    await recordSyncEnvelope('rokad', swapped, false);
+  });
+  return swapped;
+}
+
+/**
+ * Saves or updates a Hold Bill draft cart in Dexie.js `draft_bills` (capped at MAX_HOLD_BILLS = 5).
+ */
+export async function saveHoldBillCart(cart: HoldBillCart): Promise<HoldBillCart> {
+  const existing = await db.draft_bills.get(cart.id);
+  if (!existing) {
+    const count = await db.draft_bills.count();
+    if (count >= MAX_HOLD_BILLS) {
+      throw new Error(`Maximum ${MAX_HOLD_BILLS} Hold Bills active. Resume or close a held bill first.`);
+    }
+  }
+  const stamped: HoldBillCart = { ...cart, updated_at: Date.now() };
+  await db.draft_bills.put(stamped);
+  return stamped;
+}
+
+export async function deleteHoldBillCart(cartId: string): Promise<void> {
+  await db.draft_bills.delete(cartId);
+}
+
+/**
+ * Posts a BYAJ_DEBIT voucher to Dexie.js and queues it to Supabase `sync_events`.
+ * Restricted to OWNER and ACCOUNTANT roles.
+ */
+export async function postByajDebitVoucher(params: {
+  party: Party;
+  byajAmount: number;
+  date: string;
+  monthlyRate: number;
+  narration: string;
+  actorRole?: ShopRole;
+  actorEmail?: string;
+  devicePrefix?: string;
+}): Promise<RokadEntry> {
+  if (params.actorRole && params.actorRole !== 'OWNER' && params.actorRole !== 'ACCOUNTANT') {
+    throw new Error('Only Shop Owner or Accountant can post Byaj (Interest) debit vouchers.');
+  }
+  if (params.byajAmount <= 0) {
+    throw new Error('Byaj amount must be greater than zero.');
+  }
+  await assertNotFrozen(params.date);
+  const mem = getCachedMembershipSync();
+  const prof = getCachedGoogleProfileSync();
+  const prefix = params.devicePrefix || mem?.device_prefix || 'OWN-';
+  const entry: RokadEntry = {
+    id: generateId('byaj'),
+    voucherNo: `${prefix}BYAJ/${Date.now().toString().slice(-4)}`,
+    voucherType: 'BYAJ_DEBIT',
+    date: params.date,
+    side: 'naam',
+    partyId: params.party.id,
+    partyName: params.party.name,
+    partyNameHi: params.party.nameHi || params.party.name,
+    cashAmount: 0,
+    discountAmount: 0,
+    interestOrExpenseAmount: Math.round(params.byajAmount * 100) / 100,
+    interestExpenseLabel: `Byaj @ ${params.monthlyRate}%/mo`,
+    paymentChannel: 'cash',
+    narration: params.narration,
+    actor_email: params.actorEmail || mem?.email || prof?.email || undefined,
+    actor_role: params.actorRole || mem?.role || 'OWNER',
+    device_prefix: prefix,
+    updated_at: Date.now(),
+  };
+  await db.transaction('rw', db.rokad_entries, db.sync_events, async () => {
+    await db.rokad_entries.put(entry);
+    await recordSyncEnvelope('rokad', entry, false);
+  });
+  return entry;
+}
+
 export async function saveInvoiceWithStockAndRokad(invoice: Invoice): Promise<void> {
   await assertNotFrozen(invoice.date);
   const mem = getCachedMembershipSync();
   const prof = getCachedGoogleProfileSync();
-  const stamped: Invoice = {
-    ...invoice,
-    actor_email: invoice.actor_email || mem?.email || prof?.email || undefined,
-    actor_role: invoice.actor_role || mem?.role || undefined,
-    device_prefix: invoice.device_prefix || mem?.device_prefix || undefined,
-    updated_at: Date.now(),
-  };
+  const now = Date.now();
 
   await db.transaction(
     'rw',
     [db.invoices, db.items, db.rokad_entries, db.sync_events],
     async () => {
-      const existing = await db.invoices.get(stamped.id);
+      const existing = await db.invoices.get(invoice.id);
+      const stamped: Invoice = {
+        ...invoice,
+        createdAt: existing?.createdAt ?? invoice.createdAt ?? now,
+        lastEditedAt: existing ? now : invoice.lastEditedAt,
+        printedAt: invoice.printedAt ?? existing?.printedAt,
+        actor_email: invoice.actor_email || mem?.email || prof?.email || undefined,
+        actor_role: invoice.actor_role || mem?.role || undefined,
+        device_prefix: invoice.device_prefix || mem?.device_prefix || undefined,
+        updated_at: now,
+      };
       await db.invoices.put(stamped);
       await recordSyncEnvelope('invoice', stamped, Boolean(stamped.is_deleted));
 
@@ -802,8 +980,9 @@ export async function saveInvoiceWithStockAndRokad(invoice: Invoice): Promise<vo
 
       if (affectsStock) {
         for (const line of stamped.lines) {
+          if (line.isServiceItem || line.isFixedAsset) continue;
           const item = await db.items.get(line.itemId);
-          if (!item) continue;
+          if (!item || item.isServiceItem || item.isFixedAsset) continue;
           const current = item.godownStock[line.godownId] ?? 0;
           const stockChange =
             stamped.type === 'purchase' || stamped.type === 'stock_only'
@@ -830,6 +1009,32 @@ export async function saveInvoiceWithStockAndRokad(invoice: Invoice): Promise<vo
           };
           await db.invoices.put(updatedChallan);
           await recordSyncEnvelope('invoice', updatedChallan, false);
+        }
+      }
+
+      if (stamped.convertedFromEstimateId) {
+        const est = await db.invoices.get(stamped.convertedFromEstimateId);
+        if (est) {
+          const updatedEst: Invoice = {
+            ...est,
+            convertedToInvoiceId: stamped.id,
+            updated_at: Date.now(),
+          };
+          await db.invoices.put(updatedEst);
+          await recordSyncEnvelope('invoice', updatedEst, false);
+        }
+      }
+
+      if (stamped.convertedFromOrderId) {
+        const ord = await db.invoices.get(stamped.convertedFromOrderId);
+        if (ord) {
+          const updatedOrd: Invoice = {
+            ...ord,
+            convertedToInvoiceId: stamped.id,
+            updated_at: Date.now(),
+          };
+          await db.invoices.put(updatedOrd);
+          await recordSyncEnvelope('invoice', updatedOrd, false);
         }
       }
 
@@ -1204,3 +1409,94 @@ export async function attachUserIdToPendingRecords(
     }
   });
 }
+
+/** Stamps printedAt timestamp on an invoice for OWNER/ACCOUNTANT audit trail. */
+export async function markInvoicePrinted(invoiceId: string): Promise<void> {
+  const existing = await db.invoices.get(invoiceId);
+  if (!existing) return;
+  const now = Date.now();
+  const updated: Invoice = { ...existing, printedAt: now, updated_at: now };
+  await db.transaction('rw', db.invoices, db.sync_events, async () => {
+    await db.invoices.put(updated);
+    await recordSyncEnvelope('invoice', updated, Boolean(updated.is_deleted));
+  });
+}
+
+/**
+ * Automatic daily snapshot saved locally in Dexie `auto_backups` (keeps latest 7 days).
+ * Invoked silently on tab hide / beforeunload or on-demand from Backup Settings.
+ */
+export async function saveAutoBackupSnapshot(): Promise<AutoBackupSnapshot | null> {
+  try {
+    const [settings, parties, items, godowns, invoices, rokad, holayti, uchanti, bomRecipes, employees, syncEvents] =
+      await Promise.all([
+        db.settings.get('default'),
+        db.parties.toArray(),
+        db.items.toArray(),
+        db.godowns.toArray(),
+        db.invoices.toArray(),
+        db.rokad_entries.toArray(),
+        db.holayti_entries.toArray(),
+        db.uchanti_entries.toArray(),
+        db.bom_recipes.toArray(),
+        db.employees.toArray(),
+        db.sync_events.toArray(),
+      ]);
+
+    const today = new Date().toISOString().slice(0, 10);
+    const now = Date.now();
+    const payload = {
+      format: 'OpenRokad-AutoBackup-v1',
+      exportedAt: new Date(now).toISOString(),
+      firmName: settings?.firmName || 'Open Rokad',
+      settings,
+      parties,
+      items,
+      godowns,
+      invoices,
+      rokad_entries: rokad,
+      holayti_entries: holayti,
+      uchanti_entries: uchanti,
+      bom_recipes: bomRecipes,
+      employees,
+      sync_events: syncEvents,
+    };
+
+    const snapshot: AutoBackupSnapshot = {
+      id: `auto_${today}`,
+      date: today,
+      createdAt: now,
+      firmName: settings?.firmName || 'Open Rokad',
+      recordCounts: {
+        parties: parties.filter((p) => !p.is_deleted).length,
+        items: items.filter((i) => !i.is_deleted).length,
+        invoices: invoices.filter((inv) => !inv.is_deleted).length,
+        rokad: rokad.filter((r) => !r.is_deleted).length,
+      },
+      payloadJson: JSON.stringify(payload),
+    };
+
+    await db.auto_backups.put(snapshot);
+
+    // Keep only the latest 7 daily snapshots
+    const allSnaps = await db.auto_backups.orderBy('createdAt').reverse().toArray();
+    if (allSnaps.length > 7) {
+      const toRemove = allSnaps.slice(7).map((s) => s.id);
+      await db.auto_backups.bulkDelete(toRemove);
+    }
+    return snapshot;
+  } catch {
+    return null;
+  }
+}
+
+export async function restoreAutoBackupSnapshot(snapshotId: string): Promise<number> {
+  const snap = await db.auto_backups.get(snapshotId);
+  if (!snap) throw new Error('Backup snapshot not found.');
+  const parsed = JSON.parse(snap.payloadJson) as { sync_events?: SyncEnvelope[] };
+  if (Array.isArray(parsed.sync_events) && parsed.sync_events.length > 0) {
+    return applyIncomingEnvelopes(parsed.sync_events);
+  }
+  return 0;
+}
+

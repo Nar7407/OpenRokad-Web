@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
+  Barcode,
   Eye,
   EyeOff,
   Factory,
@@ -14,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  BomComponent,
   BomRecipe,
   Godown,
   InventoryItem,
@@ -21,6 +23,7 @@ import type {
   ProductionRun,
   ShopMemberPermissions,
   StockTransfer,
+  TaxSlab,
 } from '../types/models';
 import { computeStockValuation } from '../engine/accounting';
 import {
@@ -29,13 +32,16 @@ import {
   executeStockTransfer,
   generateId,
   mergeDuplicateItems,
+  saveBomRecipe,
   saveGodown,
   saveItem,
 } from '../db/database';
 import { formatINR, todayISO } from '../i18n/translations';
+import { BarcodeStickerModal } from './BarcodeStickerModal';
 
 interface InventoryViewProps {
   lang: Language;
+  firmName?: string;
   items: InventoryItem[];
   godowns: Godown[];
   transfers: StockTransfer[];
@@ -46,6 +52,7 @@ interface InventoryViewProps {
 
 export const InventoryView: React.FC<InventoryViewProps> = ({
   lang,
+  firmName = 'My Business',
   items,
   godowns,
   transfers,
@@ -74,10 +81,12 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [showTransferModal, setShowTransferModal] = useState(false);
   const [showGodownModal, setShowGodownModal] = useState(false);
   const [showMergeModal, setShowMergeModal] = useState(false);
+  const [barcodeModalItem, setBarcodeModalItem] = useState<InventoryItem | null | undefined>(undefined);
 
   // Add Item fields
   const [name, setName] = useState('');
   const [nameHi, setNameHi] = useState('');
+  const [barcode, setBarcode] = useState('');
   const [hsnCode, setHsnCode] = useState('');
   const [itemGroup, setItemGroup] = useState('General');
   const [accountHead, setAccountHead] = useState('Trading Goods A/c');
@@ -87,9 +96,17 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [wholesaleRate, setWholesaleRate] = useState('');
   const [semiWholesaleRate, setSemiWholesaleRate] = useState('');
   const [retailRate, setRetailRate] = useState('');
+  const [mrp, setMrp] = useState('');
   const [costPrice, setCostPrice] = useState('');
   const [gstPercent, setGstPercent] = useState('18');
   const [openingQty, setOpeningQty] = useState('0');
+  const [trackSerials, setTrackSerials] = useState(false);
+  const [isServiceItem, setIsServiceItem] = useState(false);
+  const [isFixedAsset, setIsFixedAsset] = useState(false);
+  const [enableTaxSlabs, setEnableTaxSlabs] = useState(false);
+  const [slabThreshold, setSlabThreshold] = useState('1000');
+  const [slabLowGst, setSlabLowGst] = useState('5');
+  const [slabHighGst, setSlabHighGst] = useState('12');
 
   // Transfer fields
   const [trItemId, setTrItemId] = useState(activeItems[0]?.id ?? '');
@@ -106,8 +123,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [gdwName, setGdwName] = useState('');
   const [gdwLocation, setGdwLocation] = useState('');
 
-  // BOM Production batch multiplier
+  // BOM Production batch multiplier & Create BOM Recipe modal
   const [bomMultiplier, setBomMultiplier] = useState('2');
+  const [showBomModal, setShowBomModal] = useState(false);
+  const [bomName, setBomName] = useState('');
+  const [bomFinishedItemId, setBomFinishedItemId] = useState('');
+  const [bomFinishedQty, setBomFinishedQty] = useState('50');
+  const [bomRawItemId, setBomRawItemId] = useState('');
+  const [bomRawQty, setBomRawQty] = useState('1');
+  const [bomRawList, setBomRawList] = useState<BomComponent[]>([]);
 
   const valuation = useMemo(() => computeStockValuation(activeItems), [activeItems]);
   const valMap = useMemo(
@@ -187,30 +211,43 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   async function handleSaveNewItem(e: React.FormEvent) {
     e.preventDefault();
     if (!name.trim()) return;
-    const qty = Number(openingQty) || 0;
+    const qty = isServiceItem ? 0 : Number(openingQty) || 0;
+    const retailNum = Number(retailRate) || Number(wholesaleRate) || 0;
+    const mrpNum = Number(mrp) || Math.round(retailNum * 1.1 * 100) / 100;
+    const thresholdNum = Math.max(1, Number(slabThreshold) || 1000);
+    const taxSlabs: TaxSlab[] | undefined = enableTaxSlabs
+      ? [
+          { minRate: 0, maxRate: thresholdNum, gstPercent: Number(slabLowGst) || 5 },
+          { minRate: thresholdNum + 0.01, maxRate: 99999999, gstPercent: Number(slabHighGst) || 12 },
+        ]
+      : undefined;
     await saveItem({
       id: generateId('itm'),
       name: name.trim(),
       nameHi: nameHi.trim() || name.trim(),
-      barcode: `890${Date.now().toString().slice(-8)}`,
-      hsnCode: hsnCode.trim() || '1006',
+      barcode: barcode.trim() || `890${Date.now().toString().slice(-8)}`,
+      hsnCode: hsnCode.trim() || (isServiceItem ? '9983' : '1006'),
       category: itemGroup,
       itemGroup,
       itemSubGroup: 'Standard',
-      accountHead,
+      accountHead: isFixedAsset ? 'Fixed Assets A/c' : isServiceItem ? 'Service Income A/c' : accountHead,
       isHiddenUnseasonable: false,
-      primaryUnit: primaryUnit.toUpperCase(),
-      secondaryUnit: secondaryUnit.toUpperCase(),
+      primaryUnit: (isServiceItem ? 'SRV' : primaryUnit).toUpperCase(),
+      secondaryUnit: (isServiceItem ? 'SRV' : secondaryUnit).toUpperCase(),
       conversionFactor: Math.max(1, Number(conversionFactor) || 1),
-      mrp: Number(retailRate) * 1.1,
+      mrp: mrpNum,
       wholesaleRate: Number(wholesaleRate) || 0,
       semiWholesaleRate: Number(semiWholesaleRate) || Number(wholesaleRate) || 0,
-      retailRate: Number(retailRate) || 0,
+      retailRate: retailNum,
       costPrice: Number(costPrice) || 0,
       marginPercent: 10,
       gstPercent: Number(gstPercent) || 0,
       cessPercent: 0,
-      reorderLevel: 20,
+      taxSlabs,
+      trackSerials,
+      isServiceItem,
+      isFixedAsset,
+      reorderLevel: isServiceItem || isFixedAsset ? 0 : 20,
       openingStock: qty,
       godownStock: { [defaultGodownId]: qty },
       batches: [],
@@ -220,7 +257,47 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setShowItemModal(false);
     setName('');
     setNameHi('');
+    setBarcode('');
+    setMrp('');
+    setTrackSerials(false);
+    setIsServiceItem(false);
+    setIsFixedAsset(false);
+    setEnableTaxSlabs(false);
     setStatusMsg(`Created item "${name.trim()}".`);
+  }
+
+  async function handleSaveNewBom(e: React.FormEvent) {
+    e.preventDefault();
+    const finItem = activeItems.find((i) => i.id === bomFinishedItemId);
+    const materials: BomComponent[] = [...bomRawList];
+    if (bomRawItemId && Number(bomRawQty) > 0 && !materials.some((m) => m.itemId === bomRawItemId)) {
+      const rm = activeItems.find((i) => i.id === bomRawItemId);
+      if (rm) {
+        materials.push({
+          itemId: rm.id,
+          itemName: rm.name,
+          qtyPerBatch: Number(bomRawQty) || 1,
+          unit: rm.secondaryUnit || rm.primaryUnit,
+        });
+      }
+    }
+    if (!bomName.trim() || !finItem || materials.length === 0) {
+      setStatusMsg('Enter recipe name, finished item, and at least one raw material.');
+      return;
+    }
+    await saveBomRecipe({
+      id: generateId('bom'),
+      name: bomName.trim(),
+      finishedItemId: finItem.id,
+      finishedItemName: finItem.name,
+      finishedQtyPerBatch: Math.max(0.01, Number(bomFinishedQty) || 1),
+      rawMaterials: materials,
+      updated_at: Date.now(),
+    });
+    setShowBomModal(false);
+    setBomName('');
+    setBomRawList([]);
+    setStatusMsg(`Created BOM recipe "${bomName.trim()}".`);
   }
 
   return (
@@ -332,6 +409,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             <>
               <button
                 type="button"
+                onClick={() => setBarcodeModalItem(activeItems[0] ?? null)}
+                className="h-[30px] inline-flex items-center gap-1 px-2 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-300 rounded hover:bg-amber-100"
+              >
+                <Barcode className="w-3.5 h-3.5" />
+                Barcode Stickers
+              </button>
+              <button
+                type="button"
                 onClick={() => setShowGodownModal(true)}
                 className="h-[30px] inline-flex items-center gap-1 px-2 text-xs font-medium text-slate-700 bg-white border border-[#CBD5E1] rounded hover:bg-slate-50"
               >
@@ -412,8 +497,23 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       className={`h-[36px] hover:bg-amber-50/30 ${it.isHiddenUnseasonable ? 'opacity-55 bg-slate-50' : ''}`}
                     >
                       <td className="px-3 border-r border-slate-200">
-                        <div className="font-semibold text-slate-900">
-                          {lang === 'hi' ? it.nameHi : it.name}
+                        <div className="font-semibold text-slate-900 flex flex-wrap items-center gap-1">
+                          <span>{lang === 'hi' ? it.nameHi : it.name}</span>
+                          {it.trackSerials && (
+                            <span className="px-1 py-0.2 bg-amber-50 border border-amber-300 text-amber-900 rounded text-[9.5px] font-mono">
+                              IMEI/SN
+                            </span>
+                          )}
+                          {it.isServiceItem && (
+                            <span className="px-1 py-0.2 bg-slate-100 border border-slate-300 text-slate-700 rounded text-[9.5px] font-mono">
+                              SERVICE
+                            </span>
+                          )}
+                          {it.isFixedAsset && (
+                            <span className="px-1 py-0.2 bg-indigo-50 border border-indigo-200 text-indigo-800 rounded text-[9.5px] font-mono">
+                              ASSET
+                            </span>
+                          )}
                         </div>
                         <div className="text-[10.5px] font-mono text-slate-500">
                           HSN {it.hsnCode} · {it.barcode}
@@ -424,7 +524,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         <span className="font-medium text-slate-800">{it.accountHead || 'Goods A/c'}</span>
                       </td>
                       <td className="px-2 font-mono text-[11px] border-r border-slate-200">
-                        1 {it.primaryUnit} = {it.conversionFactor} {it.secondaryUnit}
+                        {it.isServiceItem
+                          ? 'Service (No Stock)'
+                          : `1 ${it.primaryUnit} = ${it.conversionFactor} ${it.secondaryUnit}`}
                       </td>
                       <td className="px-2 text-right font-mono tabular-nums border-r border-slate-200">
                         {formatINR(it.wholesaleRate, false)} /{' '}
@@ -432,7 +534,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         {formatINR(it.retailRate, false)}
                       </td>
                       <td className="px-2 text-right font-mono tabular-nums border-r border-slate-200">
-                        {it.gstPercent}%{it.cessPercent > 0 ? `+${it.cessPercent}%` : ''}
+                        {it.taxSlabs && it.taxSlabs.length > 0 ? (
+                          <span title="Rate-Slab GST active">
+                            Slab ({it.taxSlabs.map((s) => `${s.gstPercent}%`).join('/')})
+                          </span>
+                        ) : (
+                          <>
+                            {it.gstPercent}%{it.cessPercent > 0 ? `+${it.cessPercent}%` : ''}
+                          </>
+                        )}
                       </td>
                       <td className="px-2 text-right font-mono font-bold tabular-nums border-r border-slate-200">
                         <span className={qty < 0 ? 'text-[#B91C1C]' : qty <= it.reorderLevel ? 'text-amber-700' : 'text-slate-900'}>
@@ -443,7 +553,17 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       <td className="px-2 text-right font-mono font-semibold tabular-nums border-r border-slate-200">
                         {formatINR(val?.fifoValue ?? 0)}
                       </td>
-                      <td className="px-2 text-center">
+                      <td className="px-2 text-center whitespace-nowrap space-x-1">
+                        <button
+                          type="button"
+                          onClick={() => setBarcodeModalItem(it)}
+                          title="Print Code128 Barcode Stickers"
+                          aria-label={`Print barcode stickers for ${it.name}`}
+                          className="h-[24px] inline-flex items-center gap-1 px-1.5 border border-amber-300 bg-amber-50 text-amber-900 rounded text-[10.5px] font-semibold hover:bg-amber-100"
+                        >
+                          <Barcode className="w-3 h-3" />
+                          Labels
+                        </button>
                         <button
                           type="button"
                           onClick={() => void handleToggleUnseasonable(it)}
@@ -604,10 +724,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       {/* SUBTAB 3: AUTO PRODUCTION (BOM / MANUFACTURING) */}
       {subTab === 'bom_production' && (
         <div className="bg-white border border-[#CBD5E1] rounded p-3 space-y-3 text-xs">
-          <div className="flex items-center justify-between border-b border-slate-200 pb-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
             <div className="flex items-center gap-2 font-bold text-slate-900">
               <Factory className="w-4 h-4 text-amber-600" />
-              Auto Production / Bill of Materials (Raw Materials → Finished Goods & By-Products)
+              Auto Production / Bill of Materials (Raw Materials → Finished Goods &amp; By-Products)
             </div>
             <div className="flex items-center gap-2">
               <label className="text-slate-600">Batch Multiplier:</label>
@@ -618,43 +738,62 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 onChange={(e) => setBomMultiplier(e.target.value)}
                 className="w-16 h-[30px] px-2 font-mono text-right border border-[#CBD5E1] rounded"
               />
+              <button
+                type="button"
+                onClick={() => {
+                  setBomFinishedItemId(activeItems[0]?.id ?? '');
+                  setBomRawItemId(activeItems[1]?.id ?? activeItems[0]?.id ?? '');
+                  setBomRawList([]);
+                  setShowBomModal(true);
+                }}
+                className="h-[30px] inline-flex items-center gap-1 px-2.5 bg-[#0F172A] hover:bg-slate-800 text-white font-semibold rounded whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                New BOM Recipe
+              </button>
             </div>
           </div>
 
           <div className="space-y-2">
-            {bomRecipes.filter((b) => !b.is_deleted).map((bom) => (
-              <div key={bom.id} className="border border-[#CBD5E1] rounded p-3 flex flex-wrap items-center justify-between gap-3">
-                <div className="space-y-1">
-                  <div className="font-bold text-slate-900">{bom.name}</div>
-                  <div className="text-slate-600">
-                    Consumes:{' '}
-                    {bom.rawMaterials
-                      .map((rm) => `${rm.qtyPerBatch * (Number(bomMultiplier) || 1)} ${rm.unit} ${rm.itemName}`)
-                      .join(' + ')}
-                  </div>
-                  <div className="font-semibold text-[#047857]">
-                    Produces: {bom.finishedQtyPerBatch * (Number(bomMultiplier) || 1)} units {bom.finishedItemName}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const mult = Math.max(1, Number(bomMultiplier) || 1);
-                    await executeBomProduction(
-                      bom,
-                      mult,
-                      defaultGodownId,
-                      todayISO(),
-                      `Auto-BOM run (${mult}x batches)`
-                    );
-                    setStatusMsg(`Executed BOM "${bom.name}" (${mult}x batches). Raw materials deducted & finished stock added.`);
-                  }}
-                  className="h-[34px] px-3 bg-[#047857] hover:bg-emerald-800 text-white font-semibold rounded whitespace-nowrap"
-                >
-                  Run Production Batch
-                </button>
+            {bomRecipes.filter((b) => !b.is_deleted).length === 0 ? (
+              <div className="border border-dashed border-[#CBD5E1] rounded p-5 text-center text-slate-500">
+                No BOM recipes yet. Click <strong>+ New BOM Recipe</strong> to define bulk-to-retail repacking or manufacturing formulas.
               </div>
-            ))}
+            ) : (
+              bomRecipes.filter((b) => !b.is_deleted).map((bom) => (
+                <div key={bom.id} className="border border-[#CBD5E1] rounded p-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="font-bold text-slate-900">{bom.name}</div>
+                    <div className="text-slate-600">
+                      Consumes:{' '}
+                      {bom.rawMaterials
+                        .map((rm) => `${rm.qtyPerBatch * (Number(bomMultiplier) || 1)} ${rm.unit} ${rm.itemName}`)
+                        .join(' + ')}
+                    </div>
+                    <div className="font-semibold text-[#047857]">
+                      Produces: {bom.finishedQtyPerBatch * (Number(bomMultiplier) || 1)} units {bom.finishedItemName}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const mult = Math.max(1, Number(bomMultiplier) || 1);
+                      await executeBomProduction(
+                        bom,
+                        mult,
+                        defaultGodownId,
+                        todayISO(),
+                        `Auto-BOM run (${mult}x batches)`
+                      );
+                      setStatusMsg(`Executed BOM "${bom.name}" (${mult}x batches). Raw materials deducted & finished stock added.`);
+                    }}
+                    className="h-[34px] px-3 bg-[#047857] hover:bg-emerald-800 text-white font-semibold rounded whitespace-nowrap"
+                  >
+                    Run Production Batch
+                  </button>
+                </div>
+              ))
+            )}
           </div>
 
           {productionRuns.length > 0 && (
@@ -695,9 +834,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               <button type="button" onClick={() => setShowItemModal(false)}><X className="w-4 h-4" /></button>
             </div>
             <form onSubmit={handleSaveNewItem} className="p-4 grid grid-cols-2 gap-2.5 text-xs">
-              <div><label className="block text-[11px] text-slate-600">Name (English)*</label><input required value={name} onChange={(e) => setName(e.target.value)} className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded" /></div>
-              <div><label className="block text-[11px] text-slate-600">Name (हिन्दी)</label><input value={nameHi} onChange={(e) => setNameHi(e.target.value)} className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded" /></div>
-              <div><label className="block text-[11px] text-slate-600">HSN Code</label><input value={hsnCode} onChange={(e) => setHsnCode(e.target.value)} className="w-full h-[34px] px-2 font-mono border border-[#CBD5E1] rounded" /></div>
+              <div><label className="block text-[11px] text-slate-600">Name (English)*</label><input aria-label="Item Name English" required value={name} onChange={(e) => setName(e.target.value)} className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded" /></div>
+              <div><label className="block text-[11px] text-slate-600">Name (हिन्दी)</label><input aria-label="Item Name Hindi" value={nameHi} onChange={(e) => setNameHi(e.target.value)} className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded" /></div>
+              <div><label className="block text-[11px] text-slate-600">Barcode (EAN / Code128)</label><input aria-label="Item Barcode" value={barcode} onChange={(e) => setBarcode(e.target.value)} placeholder="Auto-generated if blank" className="w-full h-[34px] px-2 font-mono border border-[#CBD5E1] rounded" /></div>
+              <div><label className="block text-[11px] text-slate-600">HSN Code</label><input aria-label="HSN Code" value={hsnCode} onChange={(e) => setHsnCode(e.target.value)} className="w-full h-[34px] px-2 font-mono border border-[#CBD5E1] rounded" /></div>
               <div><label className="block text-[11px] text-slate-600">Broad Account Head</label><input value={accountHead} onChange={(e) => setAccountHead(e.target.value)} placeholder="e.g. Rice A/c" className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded" /></div>
               <div><label className="block text-[11px] text-slate-600">Item Group</label><input value={itemGroup} onChange={(e) => setItemGroup(e.target.value)} className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded" /></div>
               <div className="grid grid-cols-3 gap-1">
@@ -706,17 +846,213 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 <div><label className="block text-[10px] text-slate-600">Factor</label><input type="number" value={conversionFactor} onChange={(e) => setConversionFactor(e.target.value)} className="w-full h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" /></div>
               </div>
               <div>
-                <label className="block text-[11px] text-slate-600">Whsl / Semi-Whsl / Retail ₹</label>
+                <label className="block text-[11px] text-slate-600">Whsl / Retail / MRP ₹</label>
                 <div className="grid grid-cols-3 gap-1">
-                  <input type="number" placeholder="Whsl" value={wholesaleRate} onChange={(e) => setWholesaleRate(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" />
-                  <input type="number" placeholder="Semi" value={semiWholesaleRate} onChange={(e) => setSemiWholesaleRate(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" />
-                  <input type="number" placeholder="Retail" value={retailRate} onChange={(e) => setRetailRate(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" />
+                  <input aria-label="Wholesale Rate" type="number" placeholder="Whsl" value={wholesaleRate} onChange={(e) => setWholesaleRate(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" />
+                  <input aria-label="Retail Rate" type="number" placeholder="Retail" value={retailRate} onChange={(e) => setRetailRate(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" />
+                  <input aria-label="MRP" type="number" placeholder="MRP" value={mrp} onChange={(e) => setMrp(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" />
                 </div>
               </div>
-              <div><label className="block text-[11px] text-slate-600">Cost ₹ / GST % / Open Qty</label><div className="grid grid-cols-3 gap-1"><input type="number" value={costPrice} onChange={(e) => setCostPrice(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" /><input type="number" value={gstPercent} onChange={(e) => setGstPercent(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" /><input type="number" value={openingQty} onChange={(e) => setOpeningQty(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" /></div></div>
+              <div className="col-span-2">
+                <label className="block text-[11px] text-slate-600">Semi-Whsl ₹ / Cost ₹ / GST % / Open Qty</label>
+                <div className="grid grid-cols-4 gap-1.5">
+                  <input type="number" placeholder="Semi" value={semiWholesaleRate} onChange={(e) => setSemiWholesaleRate(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" />
+                  <input aria-label="Cost Price" type="number" placeholder="Cost" value={costPrice} onChange={(e) => setCostPrice(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" />
+                  <input aria-label="GST Percent" type="number" placeholder="GST%" value={gstPercent} onChange={(e) => setGstPercent(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" />
+                  <input aria-label="Opening Stock Qty" type="number" placeholder="Open Qty" disabled={isServiceItem} value={isServiceItem ? '0' : openingQty} onChange={(e) => setOpeningQty(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded disabled:bg-slate-100" />
+                </div>
+              </div>
+
+              {/* Advanced Ezy Rokad Gold Item Flags */}
+              <div className="col-span-2 bg-slate-50 border border-slate-200 rounded p-2 space-y-2">
+                <div className="flex flex-wrap items-center gap-4 text-[11.5px] font-medium text-slate-800">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={trackSerials}
+                      onChange={(e) => setTrackSerials(e.target.checked)}
+                    />
+                    Track IMEI / Serial Nos
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={isServiceItem}
+                      onChange={(e) => {
+                        setIsServiceItem(e.target.checked);
+                        if (e.target.checked) setIsFixedAsset(false);
+                      }}
+                    />
+                    Service Item (No Stock)
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={isFixedAsset}
+                      onChange={(e) => {
+                        setIsFixedAsset(e.target.checked);
+                        if (e.target.checked) setIsServiceItem(false);
+                      }}
+                    />
+                    Fixed Asset (Capital A/c)
+                  </label>
+                </div>
+
+                <div className="border-t border-slate-200 pt-1.5">
+                  <label className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-slate-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={enableTaxSlabs}
+                      onChange={(e) => setEnableTaxSlabs(e.target.checked)}
+                    />
+                    Enable Rate-Slab GST (e.g. Apparel/Footwear: ≤ ₹1000 @ 5%, &gt; ₹1000 @ 12%)
+                  </label>
+                  {enableTaxSlabs && (
+                    <div className="grid grid-cols-3 gap-1.5 mt-1.5">
+                      <div>
+                        <label className="block text-[10px] text-slate-500">Rate Threshold ₹</label>
+                        <input
+                          aria-label="Slab Rate Threshold"
+                          type="number"
+                          value={slabThreshold}
+                          onChange={(e) => setSlabThreshold(e.target.value)}
+                          className="w-full h-[30px] px-1.5 font-mono border border-[#CBD5E1] rounded bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-slate-500">GST% ≤ Threshold</label>
+                        <input
+                          aria-label="Low Slab GST Percent"
+                          type="number"
+                          value={slabLowGst}
+                          onChange={(e) => setSlabLowGst(e.target.value)}
+                          className="w-full h-[30px] px-1.5 font-mono border border-[#CBD5E1] rounded bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-slate-500">GST% &gt; Threshold</label>
+                        <input
+                          aria-label="High Slab GST Percent"
+                          type="number"
+                          value={slabHighGst}
+                          onChange={(e) => setSlabHighGst(e.target.value)}
+                          className="w-full h-[30px] px-1.5 font-mono border border-[#CBD5E1] rounded bg-white"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
               <div className="col-span-2 flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setShowItemModal(false)} className="h-[32px] px-3 border border-[#CBD5E1] rounded">Cancel</button>
                 <button type="submit" className="h-[32px] px-4 bg-[#0F172A] text-white font-semibold rounded">Save Item</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {showBomModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+          <div className="bg-white border border-[#CBD5E1] rounded max-w-lg w-full overflow-hidden">
+            <div className="bg-[#0F172A] text-white px-4 py-2.5 flex items-center justify-between text-xs font-semibold">
+              <span>Create Auto-Production (BOM) Recipe</span>
+              <button type="button" onClick={() => setShowBomModal(false)} aria-label="Close BOM modal"><X className="w-4 h-4" /></button>
+            </div>
+            <form onSubmit={handleSaveNewBom} className="p-4 space-y-3 text-xs">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Recipe Name *</label>
+                <input
+                  required
+                  aria-label="BOM Recipe Name"
+                  value={bomName}
+                  onChange={(e) => setBomName(e.target.value)}
+                  placeholder="e.g. Repack 50kg Rice Bag into 1kg Pouches"
+                  className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded"
+                />
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div className="col-span-2">
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Finished Item Produced *</label>
+                  <select
+                    aria-label="Finished Item"
+                    value={bomFinishedItemId}
+                    onChange={(e) => setBomFinishedItemId(e.target.value)}
+                    className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded bg-white"
+                  >
+                    {activeItems.map((it) => (
+                      <option key={it.id} value={it.id}>{it.name} ({it.secondaryUnit})</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Finished Qty / Batch</label>
+                  <input
+                    aria-label="Finished Qty Per Batch"
+                    type="number"
+                    step="0.01"
+                    value={bomFinishedQty}
+                    onChange={(e) => setBomFinishedQty(e.target.value)}
+                    className="w-full h-[34px] px-2 font-mono text-right border border-[#CBD5E1] rounded"
+                  />
+                </div>
+              </div>
+              <div className="bg-slate-50 border border-slate-200 rounded p-2.5 space-y-2">
+                <div className="text-[11px] font-semibold text-slate-700">Raw Material Consumed per Batch</div>
+                <div className="grid grid-cols-12 gap-1.5 items-end">
+                  <select
+                    aria-label="Raw Material Item"
+                    value={bomRawItemId}
+                    onChange={(e) => setBomRawItemId(e.target.value)}
+                    className="col-span-7 h-[32px] px-2 border border-[#CBD5E1] rounded bg-white"
+                  >
+                    {activeItems.map((it) => (
+                      <option key={it.id} value={it.id}>{it.name} ({it.secondaryUnit})</option>
+                    ))}
+                  </select>
+                  <input
+                    aria-label="Raw Material Qty"
+                    type="number"
+                    step="0.01"
+                    value={bomRawQty}
+                    onChange={(e) => setBomRawQty(e.target.value)}
+                    className="col-span-3 h-[32px] px-2 font-mono text-right border border-[#CBD5E1] rounded bg-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const rm = activeItems.find((i) => i.id === bomRawItemId);
+                      if (!rm || Number(bomRawQty) <= 0) return;
+                      setBomRawList((prev) => [
+                        ...prev.filter((x) => x.itemId !== rm.id),
+                        {
+                          itemId: rm.id,
+                          itemName: rm.name,
+                          qtyPerBatch: Number(bomRawQty) || 1,
+                          unit: rm.secondaryUnit || rm.primaryUnit,
+                        },
+                      ]);
+                    }}
+                    className="col-span-2 h-[32px] bg-slate-800 text-white rounded font-semibold"
+                  >
+                    + Add
+                  </button>
+                </div>
+                {bomRawList.length > 0 && (
+                  <div className="space-y-1 pt-1">
+                    {bomRawList.map((rm) => (
+                      <div key={rm.itemId} className="flex items-center justify-between bg-white border border-slate-200 rounded px-2 py-1 text-[11px]">
+                        <span>{rm.itemName}</span>
+                        <span className="font-mono font-semibold">{rm.qtyPerBatch} {rm.unit}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+                <button type="button" onClick={() => setShowBomModal(false)} className="h-[32px] px-3 border border-[#CBD5E1] rounded">Cancel</button>
+                <button type="submit" className="h-[32px] px-4 bg-[#0F172A] text-white font-semibold rounded">Save BOM Recipe</button>
               </div>
             </form>
           </div>
@@ -848,6 +1184,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             </form>
           </div>
         </div>
+      )}
+      {barcodeModalItem !== undefined && (
+        <BarcodeStickerModal
+          firmName={firmName}
+          items={activeItems}
+          initialItem={barcodeModalItem}
+          onClose={() => setBarcodeModalItem(undefined)}
+        />
       )}
     </div>
   );

@@ -9,6 +9,7 @@ import type {
   RokadEntry,
 } from '../types/models';
 import { round2 } from './talpati';
+import { computeOverdueDays } from './ezyParity';
 
 /**
  * Silent Double-Entry Background Ledger Mapper
@@ -31,6 +32,7 @@ const SYS = {
   ROUND_OFF: { id: 'sys_roundoff', name: 'Round-off Adjustment', nameHi: 'राउंड-ऑफ समायोजन', category: 'expense' as const },
   GST_OUTPUT: { id: 'sys_gst_out', name: 'GST Payable (Output Tax)', nameHi: 'देय GST (बिक्री कर)', category: 'liability' as const },
   GST_INPUT: { id: 'sys_gst_in', name: 'GST Input Credit (ITC)', nameHi: 'इनपुट GST (खरीद कर)', category: 'asset' as const },
+  FIXED_ASSETS: { id: 'sys_fixed_assets', name: 'Fixed Assets A/c', nameHi: 'स्थायी संपत्ति खाता', category: 'asset' as const },
   CAPITAL: { id: 'sys_capital', name: 'Owner Opening Capital', nameHi: 'प्रारंभिक पूंजी', category: 'equity' as const },
 };
 
@@ -115,6 +117,24 @@ export function mapRokadToJournal(entry: RokadEntry): JournalEntry {
   const disc = Math.max(0, round2(entry.discountAmount || 0));
   const intExp = Math.max(0, round2(entry.interestOrExpenseAmount || 0));
 
+  // BYAJ_DEBIT: Non-cash interest charge debiting Party Lena and crediting Interest Income
+  if (entry.voucherType === 'BYAJ_DEBIT') {
+    const byaj = intExp > 0 ? intExp : cash;
+    if (byaj > 0) {
+      lines.push(makeLine(partyAcct, byaj, 0));
+      lines.push(makeLine(SYS.INTEREST_INCOME, 0, byaj));
+    }
+    return {
+      id: `jrn_byaj_${entry.id}`,
+      date: entry.date,
+      sourceType: 'rokad',
+      sourceId: entry.id,
+      voucherNo: entry.voucherNo || `BYAJ-${entry.id.slice(0, 5).toUpperCase()}`,
+      description: entry.narration || `Byaj (Interest) Charged - ${entry.partyName}`,
+      lines,
+    };
+  }
+
   if (entry.side === 'jama') {
     if (cash > 0) lines.push(makeLine(cashAcct, cash, 0));
     if (disc > 0) lines.push(makeLine(SYS.DISCOUNT_GIVEN, disc, 0));
@@ -159,7 +179,15 @@ export function mapInvoiceToJournal(
   inv: Invoice,
   hasLinkedRokadEntry = false
 ): JournalEntry | null {
-  if (inv.type === 'estimate' || inv.type === 'challan' || inv.is_deleted) {
+  if (
+    inv.type === 'estimate' ||
+    inv.type === 'challan' ||
+    inv.type === 'vikray_parchi' ||
+    inv.type === 'sale_order' ||
+    inv.type === 'purchase_order' ||
+    inv.type === 'stock_only' ||
+    inv.is_deleted
+  ) {
     return null;
   }
 
@@ -173,9 +201,19 @@ export function mapInvoiceToJournal(
 
   const totalGst = round2(inv.totalCgst + inv.totalSgst + inv.totalIgst + inv.totalCess);
   const addLessSum = round2(
-    (inv.addLess.freight || 0) + (inv.addLess.hamali || 0) + (inv.addLess.packing || 0)
+    (inv.addLess.freight || 0) +
+      (inv.addLess.hamali || 0) +
+      (inv.addLess.packing || 0) +
+      (inv.addLess.mandiTax || 0) +
+      (inv.addLess.brokerage || 0)
   );
   const roundOff = round2(inv.addLess.roundOffAmount || 0);
+
+  // Split taxable total between Fixed Assets and regular Trading Sales/Purchase
+  const fixedAssetTaxable = round2(
+    inv.lines.reduce((s, l) => s + (l.isFixedAsset ? l.taxableValue : 0), 0)
+  );
+  const tradingTaxable = round2(inv.subTotalTaxable - fixedAssetTaxable);
 
   if (inv.type === 'sale') {
     // Party owes Grand Total (Lena increases)
@@ -185,11 +223,18 @@ export function mapInvoiceToJournal(
       lines.push(makeLine(partyAcct, 0, Math.abs(inv.grandTotal)));
     }
 
-    // Sales Revenue
-    if (inv.subTotalTaxable >= 0) {
-      lines.push(makeLine(SYS.SALES, 0, inv.subTotalTaxable));
-    } else {
-      lines.push(makeLine(SYS.SALES, Math.abs(inv.subTotalTaxable), 0));
+    // Trading Sales Revenue
+    if (tradingTaxable > 0) {
+      lines.push(makeLine(SYS.SALES, 0, tradingTaxable));
+    } else if (tradingTaxable < 0) {
+      lines.push(makeLine(SYS.SALES, Math.abs(tradingTaxable), 0));
+    }
+
+    // Fixed Asset Disposal Credit
+    if (fixedAssetTaxable > 0) {
+      lines.push(makeLine(SYS.FIXED_ASSETS, 0, fixedAssetTaxable));
+    } else if (fixedAssetTaxable < 0) {
+      lines.push(makeLine(SYS.FIXED_ASSETS, Math.abs(fixedAssetTaxable), 0));
     }
 
     // Output GST Liability
@@ -199,7 +244,7 @@ export function mapInvoiceToJournal(
       lines.push(makeLine(SYS.GST_OUTPUT, Math.abs(totalGst), 0));
     }
 
-    // Freight/Hamali/Packing recovered
+    // Freight/Hamali/Packing/Mandi Tax/Brokerage recovered
     if (addLessSum > 0) {
       lines.push(makeLine(SYS.FREIGHT_HAMALI_INC, 0, addLessSum));
     } else if (addLessSum < 0) {
@@ -227,11 +272,18 @@ export function mapInvoiceToJournal(
       lines.push(makeLine(partyAcct, Math.abs(inv.grandTotal), 0));
     }
 
-    // Purchase Expense
-    if (inv.subTotalTaxable >= 0) {
-      lines.push(makeLine(SYS.PURCHASE, inv.subTotalTaxable, 0));
-    } else {
-      lines.push(makeLine(SYS.PURCHASE, 0, Math.abs(inv.subTotalTaxable)));
+    // Trading Purchase Expense
+    if (tradingTaxable > 0) {
+      lines.push(makeLine(SYS.PURCHASE, tradingTaxable, 0));
+    } else if (tradingTaxable < 0) {
+      lines.push(makeLine(SYS.PURCHASE, 0, Math.abs(tradingTaxable)));
+    }
+
+    // Fixed Asset Capitalization Debit
+    if (fixedAssetTaxable > 0) {
+      lines.push(makeLine(SYS.FIXED_ASSETS, fixedAssetTaxable, 0));
+    } else if (fixedAssetTaxable < 0) {
+      lines.push(makeLine(SYS.FIXED_ASSETS, 0, Math.abs(fixedAssetTaxable)));
     }
 
     // Input GST Credit
@@ -241,7 +293,7 @@ export function mapInvoiceToJournal(
       lines.push(makeLine(SYS.GST_INPUT, 0, Math.abs(totalGst)));
     }
 
-    // Freight/Hamali/Packing paid
+    // Freight/Hamali/Packing/Mandi Tax/Brokerage paid
     if (addLessSum > 0) {
       lines.push(makeLine(SYS.FREIGHT_HAMALI_EXP, addLessSum, 0));
     } else if (addLessSum < 0) {
@@ -371,7 +423,7 @@ export function computeRokadCashForDate(
   const dayEntries: RokadEntry[] = [];
 
   for (const r of rokadEntries) {
-    if (r.is_deleted) continue;
+    if (r.is_deleted || r.voucherType === 'BYAJ_DEBIT') continue;
     if (r.date === date) {
       dayEntries.push(r);
     }
@@ -390,7 +442,7 @@ export function computeRokadCashForDate(
     rokadEntries.filter((r) => !r.is_deleted && r.linkedInvoiceId).map((r) => r.linkedInvoiceId!)
   );
   for (const inv of invoices) {
-    if (inv.is_deleted || inv.type === 'estimate' || inv.type === 'challan') continue;
+    if (inv.is_deleted || (inv.type !== 'sale' && inv.type !== 'purchase')) continue;
     if (inv.paymentMode !== 'cash' || inv.amountReceived <= 0) continue;
     if (linkedInvoiceIds.has(inv.id)) continue;
 
@@ -472,6 +524,7 @@ export interface FardiPartySummary {
   bucket60Plus: number;
   lastPaymentDate: string | null;
   oldestUnpaidDays: number;
+  overdueDays: number;
   overCreditLimit: boolean;
 }
 
@@ -533,6 +586,7 @@ export function computeFardiAging(
 
       const overCreditLimit =
         party.creditLimitAmount > 0 && netPending > party.creditLimitAmount;
+      const overdueDays = computeOverdueDays(oldestUnpaidDays, party.creditLimitDays);
 
       return {
         party,
@@ -542,6 +596,7 @@ export function computeFardiAging(
         bucket60Plus: round2(bucket60Plus),
         lastPaymentDate,
         oldestUnpaidDays,
+        overdueDays,
         overCreditLimit,
       };
     });
@@ -923,10 +978,10 @@ export interface RecentItemDeal {
 export function getRecentItemRates(
   itemId: string,
   partyId: string,
-  invoiceType: 'sale' | 'purchase' | 'estimate' | 'challan',
+  invoiceType: 'sale' | 'purchase' | 'estimate' | 'challan' | 'vikray_parchi' | 'sale_order' | 'purchase_order' | 'stock_only',
   invoices: Invoice[]
 ): RecentItemDeal[] {
-  const targetType = invoiceType === 'purchase' ? 'purchase' : 'sale';
+  const targetType = invoiceType === 'purchase' || invoiceType === 'purchase_order' ? 'purchase' : 'sale';
   const results: RecentItemDeal[] = [];
 
   const sorted = [...invoices]
@@ -954,6 +1009,73 @@ export function getRecentItemRates(
   return results
     .sort((a, b) => Number(b.sameParty) - Number(a.sameParty) || b.date.localeCompare(a.date))
     .slice(0, 5);
+}
+
+/**
+ * Returns the last N (default 5) purchase rates for an item from purchase history.
+ */
+export function getRecentPurchaseRates(
+  itemId: string,
+  invoices: Invoice[],
+  limit = 5
+): Array<{
+  date: string;
+  invoiceNo: string;
+  partyName: string;
+  qty: number;
+  unitLabel: string;
+  rate: number;
+  discountExpr: string;
+}> {
+  const purchases = [...invoices]
+    .filter((i) => !i.is_deleted && i.type === 'purchase')
+    .sort((a, b) => b.date.localeCompare(a.date) || b.updated_at - a.updated_at);
+
+  const list: Array<{
+    date: string;
+    invoiceNo: string;
+    partyName: string;
+    qty: number;
+    unitLabel: string;
+    rate: number;
+    discountExpr: string;
+  }> = [];
+
+  for (const inv of purchases) {
+    for (const line of inv.lines) {
+      if (line.itemId === itemId && line.rate > 0) {
+        list.push({
+          date: inv.date,
+          invoiceNo: inv.invoiceNo,
+          partyName: inv.partyName,
+          qty: line.netQty,
+          unitLabel: line.unitLabel,
+          rate: line.rate,
+          discountExpr: line.discountExpr || '',
+        });
+        if (list.length >= limit) return list;
+      }
+    }
+  }
+  return list;
+}
+
+/**
+ * Returns the most recent purchase rate (and supplier/date) for an item from purchase history.
+ */
+export function getLastPurchaseRate(
+  itemId: string,
+  invoices: Invoice[]
+): { rate: number; unitLabel: string; date: string; partyName: string } | null {
+  const list = getRecentPurchaseRates(itemId, invoices, 1);
+  if (list.length === 0) return null;
+  const top = list[0];
+  return {
+    rate: top.rate,
+    unitLabel: top.unitLabel,
+    date: top.date,
+    partyName: top.partyName,
+  };
 }
 
 /**

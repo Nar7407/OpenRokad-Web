@@ -1,14 +1,17 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
 import {
   Building2,
   Cloud,
   Database,
   Download,
   HardDrive,
+  History,
   KeyRound,
   Lock,
   Plus,
   RefreshCw,
+  RotateCcw,
   Shield,
   Upload,
   Usb,
@@ -25,8 +28,11 @@ import type {
 } from '../types/models';
 import {
   applyIncomingEnvelopes,
+  db,
   generateId,
   markAllEventsSynced,
+  restoreAutoBackupSnapshot,
+  saveAutoBackupSnapshot,
   saveSettings,
   wipeTransferredPendingEvents,
 } from '../db/database';
@@ -112,6 +118,9 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
     [syncEvents]
   );
 
+  const autoBackups =
+    useLiveQuery(() => db.auto_backups.orderBy('createdAt').reverse().toArray(), []) ?? [];
+
   const lastExitBackupTime = useMemo(() => {
     try {
       const raw = localStorage.getItem('khatapanna_last_exit_backup_meta');
@@ -138,7 +147,7 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `KhataPanna_USB_Delta_${todayISO()}_${pkg.checksum}.kpdelta.json`;
+    a.download = `OpenRokad_Delta_${todayISO()}_${pkg.checksum}.rokad-sync.json`;
     a.click();
     URL.revokeObjectURL(url);
     setLastPenDriveChecksum(pkg.checksum);
@@ -150,12 +159,12 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
       );
     } else {
       notify(
-        `Pen-Drive Delta exported (${pkg.events.length} events, Checksum ${pkg.checksum}). Plug into destination PC to merge.`
+        `Pen-Drive Delta exported (.rokad-sync.json · ${pkg.events.length} events, CRC ${pkg.checksum}). Plug into destination PC to merge.`
       );
     }
   };
 
-  // 2. Pen-Drive Delta Merge Import + Verification
+  // 2. Pen-Drive Delta Merge Import + Checksum & event_id Deduplication
   const handlePenDriveImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -167,15 +176,57 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
         notify(`Checksum verification FAILED! Expected ${check.expectedChecksum || 'valid delta'}. Merge aborted safely.`);
         return;
       }
-      const { toApplyLocally, conflictsResolved } = mergeSyncEnvelopes(syncEvents, pkg.events);
+      // Deduplicate incoming envelopes by event id (keeping highest updated_at)
+      const dedupeMap = new Map<string, SyncEnvelope>();
+      for (const ev of pkg.events) {
+        const prev = dedupeMap.get(ev.id);
+        if (!prev || ev.updated_at >= prev.updated_at) {
+          dedupeMap.set(ev.id, ev);
+        }
+      }
+      const dedupedEvents = Array.from(dedupeMap.values());
+      const { toApplyLocally, conflictsResolved } = mergeSyncEnvelopes(syncEvents, dedupedEvents);
       const applied = await applyIncomingEnvelopes(toApplyLocally);
       notify(
-        `Pen-Drive Verified (Checksum ${pkg.checksum}): Merged ${applied} records (${conflictsResolved} LWW conflicts resolved).`
+        `Pen-Drive Verified (CRC ${pkg.checksum}): Merged ${applied} new records (${dedupedEvents.length} unique events, ${conflictsResolved} LWW conflicts resolved).`
       );
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Invalid Pen-Drive delta file.');
     } finally {
       e.target.value = '';
+    }
+  };
+
+  const handleTakeAutoSnapshotNow = async () => {
+    const snap = await saveAutoBackupSnapshot();
+    if (!snap) {
+      notify('Unable to create daily snapshot.');
+      return;
+    }
+    notify(
+      `Saved daily snapshot for ${snap.date} (${snap.recordCounts.invoices} bills, ${snap.recordCounts.parties} parties, ${snap.recordCounts.items} items).`
+    );
+  };
+
+  const handleDownloadAutoSnapshot = (snapId: string) => {
+    const snap = autoBackups.find((s) => s.id === snapId);
+    if (!snap) return;
+    const blob = new Blob([snap.payloadJson], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `OpenRokad_AutoBackup_${snap.date}.rokad-sync.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    notify(`Downloaded daily auto-backup snapshot (${snap.date}).`);
+  };
+
+  const handleRestoreAutoSnapshot = async (snapId: string) => {
+    try {
+      const restoredCount = await restoreAutoBackupSnapshot(snapId);
+      notify(`Restored ${restoredCount} records from daily auto-backup snapshot.`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to restore snapshot.');
     }
   };
 
@@ -518,7 +569,7 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
               className="h-[34px] px-3 rounded bg-[#0F172A] text-white text-xs font-semibold flex items-center gap-1.5 hover:bg-slate-800"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Export USB Delta (.kpdelta.json)</span>
+              <span>Export USB Delta (.rokad-sync.json)</span>
             </button>
             <button
               onClick={() => penDriveInputRef.current?.click()}
@@ -530,7 +581,7 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
             <input
               ref={penDriveInputRef}
               type="file"
-              accept=".json"
+              accept=".json,.rokad-sync.json,.kpdelta.json"
               onChange={handlePenDriveImport}
               className="hidden"
             />
@@ -877,6 +928,72 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
                 className="hidden"
               />
             </div>
+          </div>
+
+          {/* Automatic Daily Snapshots (Last 7 Days) */}
+          <div className="bg-white border border-[#CBD5E1] rounded p-3 space-y-2">
+            <div className="flex items-center justify-between border-b border-[#CBD5E1] pb-1.5">
+              <div className="flex items-center gap-1.5 text-xs font-bold uppercase text-slate-900">
+                <History className="w-4 h-4 text-[#047857]" />
+                <span>Automatic Daily Snapshots (Last 7 Days)</span>
+              </div>
+              <button
+                type="button"
+                onClick={handleTakeAutoSnapshotNow}
+                className="h-[26px] px-2.5 rounded bg-[#047857] hover:bg-emerald-800 text-white text-[11px] font-semibold"
+              >
+                Take Snapshot Now
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Automatically captures a local Dexie snapshot whenever you close or switch away from the app (retains latest 7 daily snapshots).
+            </p>
+            {autoBackups.length === 0 ? (
+              <div className="text-xs text-slate-500 py-2 text-center border border-dashed border-[#CBD5E1] rounded bg-slate-50">
+                No automatic daily snapshots stored yet. Click &ldquo;Take Snapshot Now&rdquo; or close tab to capture today&apos;s snapshot.
+              </div>
+            ) : (
+              <div className="space-y-1 max-h-[180px] overflow-auto">
+                {autoBackups.map((snap) => (
+                  <div
+                    key={snap.id}
+                    className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-[#CBD5E1] bg-slate-50 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-mono font-bold text-slate-900">
+                        {snap.date}{' '}
+                        <span className="font-normal text-[10px] text-slate-500">
+                          ({new Date(snap.createdAt).toLocaleTimeString()})
+                        </span>
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-600">
+                        {snap.recordCounts.invoices} bills · {snap.recordCounts.rokad} rokad · {snap.recordCounts.parties} parties · {snap.recordCounts.items} items
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadAutoSnapshot(snap.id)}
+                        className="h-[26px] px-2 rounded border border-[#CBD5E1] bg-white hover:bg-slate-100 text-[11px] font-semibold inline-flex items-center gap-1"
+                        title="Download Snapshot JSON"
+                      >
+                        <Download className="w-3 h-3" />
+                        <span>JSON</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleRestoreAutoSnapshot(snap.id)}
+                        className="h-[26px] px-2 rounded bg-[#0F172A] hover:bg-slate-800 text-white text-[11px] font-semibold inline-flex items-center gap-1"
+                        title="Restore Snapshot"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>Restore</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </div>

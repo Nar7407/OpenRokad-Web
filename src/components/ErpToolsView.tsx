@@ -38,6 +38,7 @@ import { computeRokadCashForDate } from '../engine/accounting';
 import {
   generateId,
   saveEmployee,
+  saveItem,
   saveParty,
   saveReminder,
   saveSalarySlip,
@@ -240,11 +241,40 @@ export const ErpToolsView: React.FC<ErpToolsViewProps> = ({
       rokadEntries,
       invoices
     ).closingForDay;
-    const nextFy = settings.financialYear === 'FY 2026-27' ? 'FY 2027-28' : 'FY 2028-29';
+
+    // Parse next FY label (e.g. FY 2026-27 -> FY 2027-28)
+    const fyMatch = settings.financialYear.match(/(\d{4})-(\d{2})/);
+    const nextFy = fyMatch
+      ? `FY ${Number(fyMatch[1]) + 1}-${String((Number(fyMatch[2]) + 1) % 100).padStart(2, '0')}`
+      : 'FY 2027-28';
+
+    // Carry forward net closing balances of all active parties into openingBalance
+    let carriedParties = 0;
+    for (const p of parties) {
+      if (p.is_deleted) continue;
+      const closingBal = Math.round((partyBalances[p.id] ?? p.openingBalance) * 100) / 100;
+      await saveParty({ ...p, openingBalance: closingBal });
+      carriedParties++;
+    }
+
+    // Carry forward current total godown stock of all active trading items into openingStock
+    let carriedItems = 0;
+    for (const it of items) {
+      if (it.is_deleted || it.isServiceItem || it.isFixedAsset) continue;
+      const closingQty =
+        Math.round(
+          Object.values(it.godownStock).reduce((sum, qty) => sum + (Number(qty) || 0), 0) * 1000
+        ) / 1000;
+      await saveItem({ ...it, openingStock: closingQty });
+      carriedItems++;
+    }
+
+    const baseFirmName = settings.firmName.replace(/\s*\(FY \d{4}-\d{2}\)\s*$/, '');
+    const baseFirmNameHi = settings.firmNameHi.replace(/\s*\(FY \d{4}-\d{2}\)\s*$/, '');
     const newFirm: CompanyFirm = {
       id: generateId('firm'),
-      firmName: `${settings.firmName} (${nextFy})`,
-      firmNameHi: `${settings.firmNameHi} (${nextFy})`,
+      firmName: `${baseFirmName} (${nextFy})`,
+      firmNameHi: `${baseFirmNameHi} (${nextFy})`,
       gstin: settings.gstin,
       financialYear: nextFy,
       stateCode: settings.stateCode,
@@ -257,7 +287,9 @@ export const ErpToolsView: React.FC<ErpToolsViewProps> = ({
       financialYear: nextFy,
       openingCashBalance: closingCash,
     });
-    notify(`Year-End Carry Forward complete! Created ${nextFy} with Opening Cash ${formatINR(closingCash)}.`);
+    notify(
+      `Year-End Carry Forward complete! Created ${nextFy}: Opening Cash ${formatINR(closingCash)}, ${carriedParties} party balances & ${carriedItems} item stocks carried forward.`
+    );
   };
 
   const handleExportTallyXml = () => {

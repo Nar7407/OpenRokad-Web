@@ -34,6 +34,8 @@ export const QuickPartyModal: React.FC<QuickPartyModalProps> = ({
   const [phone, setPhone] = useState('');
   const [city, setCity] = useState('');
   const [area, setArea] = useState('');
+  const [creditDays, setCreditDays] = useState('15');
+  const [monthlyInterestRate, setMonthlyInterestRate] = useState('1.5');
   const [openingBalance, setOpeningBalance] = useState('0');
   const [saving, setSaving] = useState(false);
 
@@ -72,6 +74,7 @@ export const QuickPartyModal: React.FC<QuickPartyModalProps> = ({
         stateName: st?.name ?? 'Rajasthan',
         city: city.trim(),
         area: area.trim(),
+        areaOrRoute: area.trim() || city.trim(),
         accountHead:
           role === 'supplier'
             ? 'Sundry Creditors'
@@ -82,7 +85,9 @@ export const QuickPartyModal: React.FC<QuickPartyModalProps> = ({
                 : 'Sundry Debtors',
         address: [area.trim(), city.trim(), st?.name].filter(Boolean).join(', '),
         creditLimitAmount: 0,
-        creditLimitDays: 30,
+        creditLimitDays: Math.max(0, Number(creditDays) || 15),
+        creditDays: Math.max(0, Number(creditDays) || 15),
+        monthlyInterestRate: Math.max(0, Number(monthlyInterestRate) || 1.5),
         openingBalance: Number(openingBalance) || 0,
         updated_at: Date.now(),
       };
@@ -282,6 +287,32 @@ export const QuickPartyModal: React.FC<QuickPartyModalProps> = ({
                 onChange={(e) => setArea(e.target.value)}
                 placeholder="e.g. Johari Bazar"
                 className="w-full h-[34px] px-2.5 border border-slate-300 rounded text-[12.5px]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
+                Credit Days (Default 15d)
+              </label>
+              <input
+                type="number"
+                min="0"
+                value={creditDays}
+                onChange={(e) => setCreditDays(e.target.value)}
+                className="w-full h-[34px] px-2.5 border border-slate-300 rounded font-mono tabular-nums text-[12.5px]"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
+                Byaj Rate (%/Mo · Default 1.5%)
+              </label>
+              <input
+                type="number"
+                step="0.1"
+                min="0"
+                value={monthlyInterestRate}
+                onChange={(e) => setMonthlyInterestRate(e.target.value)}
+                className="w-full h-[34px] px-2.5 border border-slate-300 rounded font-mono tabular-nums text-[12.5px]"
               />
             </div>
 

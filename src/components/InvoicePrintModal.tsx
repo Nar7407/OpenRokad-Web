@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { Printer, X } from 'lucide-react';
+import { MessageCircle, Printer, X } from 'lucide-react';
 import type { CompanySettings, Invoice, Language } from '../types/models';
+import { computeTotalTransportWeightKg } from '../engine/billingMath';
 import { formatDisplayDate, formatINR, t } from '../i18n/translations';
+import { buildWhatsAppShareUrl } from '../utils/keyboardNav';
 
 export type PrintFormat = 'a4' | 'a5' | 'thermal' | 'mini';
 
@@ -10,6 +12,9 @@ interface InvoicePrintModalProps {
   invoice: Invoice;
   settings: CompanySettings;
   defaultLang: Language;
+  initialFormat?: PrintFormat;
+  partyPhone?: string;
+  onPrinted?: (invoiceId: string) => void;
   onClose: () => void;
 }
 
@@ -17,9 +22,12 @@ export const InvoicePrintModal: React.FC<InvoicePrintModalProps> = ({
   invoice,
   settings,
   defaultLang,
+  initialFormat = 'a4',
+  partyPhone = '',
+  onPrinted,
   onClose,
 }) => {
-  const [format, setFormat] = useState<PrintFormat>('a4');
+  const [format, setFormat] = useState<PrintFormat>(initialFormat);
   const [printLang, setPrintLang] = useState<Language>(defaultLang);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
 
@@ -57,19 +65,61 @@ export const InvoicePrintModal: React.FC<InvoicePrintModalProps> = ({
       : format === 'a5'
         ? 'max-w-[560px]'
         : format === 'thermal'
-          ? 'max-w-[320px]'
-          : 'max-w-[260px]';
+          ? 'max-w-[302px]'
+          : 'max-w-[224px]';
 
   const isCompact = format === 'thermal' || format === 'mini';
+
+  const totalTransportWeightKg =
+    invoice.totalTransportWeightKg !== undefined
+      ? invoice.totalTransportWeightKg
+      : computeTotalTransportWeightKg(invoice.lines);
 
   const docTitle =
     invoice.type === 'sale'
       ? t(printLang, 'taxInvoice')
       : invoice.type === 'purchase'
         ? t(printLang, 'purchaseBill')
-        : invoice.type === 'challan'
-          ? t(printLang, 'challan')
-          : t(printLang, 'estimate');
+        : invoice.type === 'vikray_parchi'
+          ? printLang === 'hi'
+            ? 'विक्रय पर्ची (VIKRAY PARCHI)'
+            : 'VIKRAY PARCHI (MANDI SLIP)'
+          : invoice.type === 'sale_order'
+            ? printLang === 'hi'
+              ? 'बिक्री ऑर्डर (SALE ORDER)'
+              : 'SALE ORDER'
+            : invoice.type === 'purchase_order'
+              ? printLang === 'hi'
+                ? 'खरीद ऑर्डर (PURCHASE ORDER)'
+                : 'PURCHASE ORDER'
+              : invoice.type === 'challan'
+                ? t(printLang, 'challan')
+                : t(printLang, 'estimate');
+
+  const whatsappMessage = (() => {
+    const lineSummary = invoice.lines
+      .slice(0, 6)
+      .map(
+        (l, idx) =>
+          `${idx + 1}. ${printLang === 'hi' ? l.itemNameHi || l.itemName : l.itemName} (${l.netQty} ${l.unitLabel} × ${l.rate}) = ${formatINR(l.lineTotal)}`
+      )
+      .join('\n');
+    const header =
+      printLang === 'hi'
+        ? `नमस्ते ${invoice.partyNameHi || invoice.partyName} जी,\n${docTitle}\nबिल क्र.: ${invoice.invoiceNo} · दिनांक: ${formatDisplayDate(invoice.date)}`
+        : `Namaste ${invoice.partyName},\n${docTitle}\nBill No: ${invoice.invoiceNo} · Date: ${formatDisplayDate(invoice.date)}`;
+    const weightPart =
+      totalTransportWeightKg > 0
+        ? `\n${printLang === 'hi' ? 'कुल परिवहन वजन' : 'Total Transport Weight'}: ${totalTransportWeightKg.toFixed(2)} kg`
+        : '';
+    const footer =
+      printLang === 'hi'
+        ? `\nकुल देय राशि: ${formatINR(invoice.grandTotal)}${weightPart}${settings.upiId ? `\nUPI भुगतान: ${upiUri}` : ''}\n— ${settings.firmNameHi || settings.firmName}`
+        : `\nGrand Total: ${formatINR(invoice.grandTotal)}${weightPart}${settings.upiId ? `\nPay via UPI: ${upiUri}` : ''}\n— ${settings.firmName}`;
+    return `${header}\n${lineSummary}${footer}`;
+  })();
+
+  const whatsappUrl = buildWhatsAppShareUrl(partyPhone, whatsappMessage);
 
   return (
     <div
@@ -78,29 +128,31 @@ export const InvoicePrintModal: React.FC<InvoicePrintModalProps> = ({
       aria-modal="true"
       aria-labelledby="print-preview-title"
     >
-      <div className="bg-slate-100 border border-slate-300 rounded-lg w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden">
+      <div className="bg-slate-100 border border-slate-300 rounded w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden">
         {/* Toolbar */}
         <div className="no-print bg-white border-b border-slate-200 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <h3 id="print-preview-title" className="text-sm font-bold text-slate-900 mr-2">
               Print Preview · {invoice.invoiceNo}
             </h3>
-            <div className="inline-flex p-0.5 bg-slate-100 rounded-md">
+            <div className="inline-flex p-0.5 bg-slate-100 rounded border border-slate-200" role="tablist" aria-label="Print paper size">
               {(
                 [
-                  ['a4', 'A4 Full'],
-                  ['a5', 'A5 Half'],
-                  ['thermal', '3" Thermal'],
-                  ['mini', 'Mini Slip'],
+                  ['a4', 'A4'],
+                  ['a5', 'A5'],
+                  ['thermal', '80mm Thermal'],
+                  ['mini', '58mm Mini Slip'],
                 ] as const
               ).map(([fmt, label]) => (
                 <button
                   key={fmt}
                   type="button"
+                  role="tab"
+                  aria-selected={format === fmt}
                   onClick={() => setFormat(fmt)}
-                  className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                  className={`px-2.5 py-1 text-xs font-semibold rounded transition-colors whitespace-nowrap ${
                     format === fmt
-                      ? 'bg-white text-slate-900 shadow-sm'
+                      ? 'bg-[#0F172A] text-white'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -111,17 +163,29 @@ export const InvoicePrintModal: React.FC<InvoicePrintModalProps> = ({
             <button
               type="button"
               onClick={() => setPrintLang(printLang === 'en' ? 'hi' : 'en')}
-              className="px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded-md hover:bg-slate-50 whitespace-nowrap"
+              className="px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded hover:bg-slate-50 whitespace-nowrap"
             >
               {printLang === 'en' ? 'Print in हिन्दी' : 'Print in English'}
             </button>
           </div>
 
           <div className="flex items-center gap-2">
+            <a
+              href={whatsappUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#047857] bg-[#ECFDF5] border border-emerald-300 rounded hover:bg-emerald-100 whitespace-nowrap"
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              Send on WhatsApp
+            </a>
             <button
               type="button"
-              onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-indigo-900 rounded-md hover:bg-indigo-800 whitespace-nowrap"
+              onClick={() => {
+                onPrinted?.(invoice.id);
+                window.print();
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#0F172A] rounded hover:bg-slate-800 whitespace-nowrap"
             >
               <Printer className="w-3.5 h-3.5" />
               Print Now
@@ -182,17 +246,26 @@ export const InvoicePrintModal: React.FC<InvoicePrintModalProps> = ({
               </div>
               <div className={isCompact ? '' : 'text-right'}>
                 <div className="font-mono">
-                  <span className="text-slate-500">Bill No: </span>
+                  <span className="text-slate-500">{printLang === 'hi' ? 'बिल क्र.: ' : 'Bill No: '}</span>
                   <strong>{invoice.invoiceNo}</strong>
                 </div>
                 <div className="font-mono">
-                  <span className="text-slate-500">Date: </span>
+                  <span className="text-slate-500">{printLang === 'hi' ? 'दिनांक: ' : 'Date: '}</span>
                   <strong>{formatDisplayDate(invoice.date)}</strong>
                 </div>
-                <div>
-                  <span className="text-slate-500">Tax Supply: </span>
-                  <span>{invoice.isInterState ? 'Inter-State (IGST)' : 'Intra-State (CGST+SGST)'}</span>
-                </div>
+                {invoice.vehicleNo && (
+                  <div className="font-mono text-[11px] text-slate-600">
+                    {printLang === 'hi' ? 'वाहन: ' : 'Vehicle: '}
+                    {invoice.vehicleNo}
+                    {invoice.transporterName ? ` (${invoice.transporterName})` : ''}
+                  </div>
+                )}
+                {!isCompact && (
+                  <div>
+                    <span className="text-slate-500">{printLang === 'hi' ? 'कर प्रकार: ' : 'Tax Supply: '}</span>
+                    <span>{invoice.isInterState ? 'Inter-State (IGST)' : 'Intra-State (CGST+SGST)'}</span>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -215,14 +288,24 @@ export const InvoicePrintModal: React.FC<InvoicePrintModalProps> = ({
                     <td className="py-1.5 pr-1 align-top font-mono">{idx + 1}</td>
                     <td className="py-1.5 pr-1 align-top">
                       <div className="font-medium text-slate-900">
-                        {line.isReturn ? '[RETURN] ' : ''}
+                        {line.isReturn ? (printLang === 'hi' ? '[वापसी] ' : '[RETURN] ') : ''}
                         {printLang === 'hi' ? line.itemNameHi || line.itemName : line.itemName}
                       </div>
-                      {(line.piecesCount > 1 || line.unitUsed === 'quintal') && (
+                      {line.marka ? (
+                        <div className="text-[10px] text-slate-600 font-mono">
+                          {printLang === 'hi' ? 'मार्का: ' : 'Marka: '}
+                          {line.marka}
+                        </div>
+                      ) : (line.piecesCount > 1 || line.unitUsed === 'quintal') ? (
                         <div className="text-[10px] text-slate-500 font-mono">
                           {line.unitUsed === 'quintal'
                             ? `${line.packetCount ?? 0} pkt · ${line.weightKg ?? 0} kg`
                             : `${line.piecesCount} pcs (${line.qtyInput})`}
+                        </div>
+                      ) : null}
+                      {line.serialNumbers && line.serialNumbers.length > 0 && (
+                        <div className="text-[10px] text-slate-700 font-mono">
+                          IMEI / S/N: {line.serialNumbers.join(', ')}
                         </div>
                       )}
                       {line.discountExpr && (
@@ -275,6 +358,15 @@ export const InvoicePrintModal: React.FC<InvoicePrintModalProps> = ({
                   <div className="font-mono text-[10px] text-slate-600 mt-0.5 break-all">
                     {settings.upiId}
                   </div>
+                  {totalTransportWeightKg > 0 && (
+                    <div className="font-mono text-[10.5px] font-semibold text-slate-800 mt-1">
+                      {printLang === 'hi' ? 'कुल परिवहन वजन: ' : 'Total Transport Weight: '}
+                      {totalTransportWeightKg.toFixed(2)} kg
+                      {totalTransportWeightKg >= 100
+                        ? ` (${(totalTransportWeightKg / 100).toFixed(2)} QTL)`
+                        : ''}
+                    </div>
+                  )}
                   {invoice.notes && (
                     <div className="text-[10px] text-slate-500 mt-1">{invoice.notes}</div>
                   )}
@@ -284,7 +376,7 @@ export const InvoicePrintModal: React.FC<InvoicePrintModalProps> = ({
               {/* Financial Totals */}
               <div className={isCompact ? 'order-1 space-y-1' : 'col-span-7 space-y-1'}>
                 <div className="flex justify-between font-mono tabular-nums">
-                  <span className="text-slate-600">Taxable Value</span>
+                  <span className="text-slate-600">{printLang === 'hi' ? 'कर योग्य राशि' : 'Taxable Value'}</span>
                   <span>{formatINR(invoice.subTotalTaxable)}</span>
                 </div>
                 {!invoice.isInterState ? (
@@ -328,6 +420,18 @@ export const InvoicePrintModal: React.FC<InvoicePrintModalProps> = ({
                     <span>{formatINR(invoice.addLess.packing)}</span>
                   </div>
                 )}
+                {(invoice.addLess.mandiTax ?? 0) !== 0 && (
+                  <div className="flex justify-between font-mono tabular-nums">
+                    <span className="text-slate-600">{printLang === 'hi' ? 'मंडी शुल्क' : 'Mandi Tax'}</span>
+                    <span>{formatINR(invoice.addLess.mandiTax ?? 0)}</span>
+                  </div>
+                )}
+                {(invoice.addLess.brokerage ?? 0) !== 0 && (
+                  <div className="flex justify-between font-mono tabular-nums">
+                    <span className="text-slate-600">{printLang === 'hi' ? 'दलाली' : 'Brokerage'}</span>
+                    <span>{formatINR(invoice.addLess.brokerage ?? 0)}</span>
+                  </div>
+                )}
                 {invoice.addLess.roundOffAmount !== 0 && (
                   <div className="flex justify-between font-mono tabular-nums">
                     <span className="text-slate-600">Round Off</span>
@@ -340,8 +444,8 @@ export const InvoicePrintModal: React.FC<InvoicePrintModalProps> = ({
                 </div>
                 {invoice.cashTendered > 0 && (
                   <div className="flex justify-between font-mono text-[10px] text-slate-600 pt-0.5">
-                    <span>Cash Given: {formatINR(invoice.cashTendered)}</span>
-                    <span>Change: {formatINR(invoice.cashChange)}</span>
+                    <span>{printLang === 'hi' ? 'प्राप्त नकद: ' : 'Cash Given: '}{formatINR(invoice.cashTendered)}</span>
+                    <span>{printLang === 'hi' ? 'वापसी: ' : 'Change: '}{formatINR(invoice.cashChange)}</span>
                   </div>
                 )}
               </div>
@@ -349,7 +453,7 @@ export const InvoicePrintModal: React.FC<InvoicePrintModalProps> = ({
 
             {!isCompact && (
               <div className="mt-8 pt-4 border-t border-slate-200 flex justify-between text-[11px] text-slate-500">
-                <span>Subject to local jurisdiction · E. & O.E.</span>
+                <span>Subject to local jurisdiction · E. &amp; O.E.</span>
                 <span className="font-semibold text-slate-800">
                   For {settings.firmName}
                 </span>
@@ -361,3 +465,4 @@ export const InvoicePrintModal: React.FC<InvoicePrintModalProps> = ({
     </div>
   );
 };
+

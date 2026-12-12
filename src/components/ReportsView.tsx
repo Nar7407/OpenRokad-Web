@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Building2,
@@ -13,6 +13,7 @@ import {
   RefreshCw,
   Scale,
   TrendingUp,
+  Upload,
 } from 'lucide-react';
 import type {
   AccountingNotation,
@@ -40,6 +41,7 @@ import {
 import {
   calculateTdsDeduction,
   parseBankCsv,
+  parseGstr2bCsv,
   reconcileBankStatement,
   TDS_SECTIONS,
 } from '../engine/erpEngines';
@@ -107,6 +109,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
   // GSTR-2B reconciliation state
   const [gstr2bJson, setGstr2bJson] = useState('');
+  const [gstr2bFileName, setGstr2bFileName] = useState('');
+  const gstr2bFileRef = useRef<HTMLInputElement | null>(null);
 
   // TDS state
   const [tdsPartyId, setTdsPartyId] = useState(
@@ -157,16 +161,49 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       .reduce((s, i) => s + i.totalCgst + i.totalSgst + i.totalIgst, 0);
   }, [invoices]);
 
-  // GSTR-2B parsed & matched
+  // GSTR-2B parsed & matched (supports JSON array, portal B2B JSON, or GSTR-2B CSV)
   const gstr2bResults = useMemo(() => {
+    const raw = gstr2bJson.trim();
+    if (!raw) return [];
     try {
-      const parsed = JSON.parse(gstr2bJson) as Gstr2bRecord[];
-      if (!Array.isArray(parsed)) return [];
-      return reconcileGstr2b(parsed, invoices);
+      if (raw.startsWith('[') || raw.startsWith('{')) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (Array.isArray(parsed)) {
+          return reconcileGstr2b(parsed as Gstr2bRecord[], invoices);
+        }
+      }
+      const csvRows = parseGstr2bCsv(raw);
+      return reconcileGstr2b(csvRows, invoices);
     } catch {
-      return [];
+      const csvRows = parseGstr2bCsv(raw);
+      return reconcileGstr2b(csvRows, invoices);
     }
   }, [gstr2bJson, invoices]);
+
+  const handleGstr2bFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setGstr2bFileName(file.name);
+      if (file.name.toLowerCase().endsWith('.csv')) {
+        const rows = parseGstr2bCsv(text);
+        if (rows.length === 0) {
+          notify('No valid GSTR-2B invoice rows found in CSV.');
+        } else {
+          setGstr2bJson(JSON.stringify(rows, null, 2));
+          notify(`Loaded ${rows.length} GSTR-2B rows from ${file.name} and reconciled.`);
+        }
+      } else {
+        setGstr2bJson(text);
+        notify(`Loaded GSTR-2B JSON from ${file.name}.`);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to read GSTR-2B file.');
+    } finally {
+      e.target.value = '';
+    }
+  };
 
   // BRS parsed & matched
   const brsResults = useMemo(() => {
@@ -294,6 +331,62 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       }
     }
     notify(`Reconciled ${count} matched Bank/UPI entries in Rokad Panna.`);
+  };
+
+  const handleDraftVoucherFromBankRow = async (bankRow: {
+    date: string;
+    description: string;
+    referenceNo: string;
+    withdrawal: number;
+    deposit: number;
+  }) => {
+    if (!activeUser.canCreate) {
+      notify('Current user role cannot create bank vouchers.');
+      return;
+    }
+    const isDeposit = bankRow.deposit > 0;
+    const amt = isDeposit ? bankRow.deposit : bankRow.withdrawal;
+    if (amt <= 0) return;
+
+    // Try matching a party name mentioned inside the bank narration, otherwise use bank/suspense ledger
+    const descLower = bankRow.description.toLowerCase();
+    const matchedParty =
+      parties.find(
+        (p) => !p.is_deleted && p.name.trim().length >= 3 && descLower.includes(p.name.trim().toLowerCase())
+      ) ??
+      parties.find((p) => !p.is_deleted && p.role === 'bank') ??
+      parties.find((p) => !p.is_deleted);
+
+    const partyId = matchedParty?.id ?? 'bank_brs_suspense';
+    const partyName = matchedParty?.name ?? (isDeposit ? 'Bank Receipt (BRS)' : 'Bank Payment (BRS)');
+    const partyNameHi = matchedParty?.nameHi ?? partyName;
+    const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(bankRow.date) ? bankRow.date : todayISO();
+
+    try {
+      await saveRokadEntry({
+        id: generateId('rkd'),
+        voucherNo: `BRS/${Date.now().toString().slice(-4)}`,
+        date: cleanDate,
+        side: isDeposit ? 'jama' : 'naam',
+        partyId,
+        partyName,
+        partyNameHi,
+        cashAmount: amt,
+        discountAmount: 0,
+        interestOrExpenseAmount: 0,
+        interestExpenseLabel: '',
+        paymentChannel: 'bank',
+        utrOrChequeNo: bankRow.referenceNo || undefined,
+        bankReconciled: true,
+        narration: `BRS Draft: ${bankRow.description}${bankRow.referenceNo ? ` (${bankRow.referenceNo})` : ''}`,
+        updated_at: Date.now(),
+      });
+      notify(
+        `Drafted ${isDeposit ? 'Jama (Receipt)' : 'Naam (Payment)'} bank voucher of ${formatINR(amt)} for "${partyName}" and reconciled.`
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to draft voucher from bank row.');
+    }
   };
 
   const exportGstJson = () => {
@@ -809,26 +902,69 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         {effectiveTab === 'gstr2b' && (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
             <div className="bg-white border border-[#CBD5E1] rounded p-3 flex flex-col gap-2">
-              <div className="text-xs font-bold uppercase text-slate-700">Paste Portal GSTR-2A / 2B JSON</div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-bold uppercase text-slate-700">
+                  Upload or Paste GSTR-2A / 2B (CSV / JSON)
+                </div>
+                <button
+                  type="button"
+                  onClick={() => gstr2bFileRef.current?.click()}
+                  className="h-[28px] px-2.5 rounded bg-[#0F172A] hover:bg-slate-800 text-white text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                >
+                  <Upload className="w-3 h-3 shrink-0" />
+                  <span>Upload CSV/JSON</span>
+                </button>
+                <input
+                  ref={gstr2bFileRef}
+                  type="file"
+                  accept=".csv,.json"
+                  onChange={handleGstr2bFileUpload}
+                  className="hidden"
+                />
+              </div>
+              {gstr2bFileName && (
+                <div className="text-[11px] font-mono text-[#047857] bg-[#ECFDF5] border border-emerald-200 rounded px-2 py-1">
+                  Loaded: {gstr2bFileName}
+                </div>
+              )}
               <textarea
                 value={gstr2bJson}
                 onChange={(e) => setGstr2bJson(e.target.value)}
                 rows={12}
-                placeholder='Paste GSTR-2A/2B JSON array: [{"supplierGstin":"...","supplierName":"...","invoiceNo":"...","date":"YYYY-MM-DD","taxableValue":0,"gstAmount":0}]'
+                placeholder={'Upload GSTR-2B CSV/JSON or paste JSON array or CSV rows:\nGSTIN,Supplier,Invoice No,Date,Taxable Value,IGST,CGST,SGST\n08AABCU9603R1ZM,Shree Mills,PUR-101,2026-04-05,10000,0,250,250'}
                 className="w-full font-mono text-[11px] p-2 border border-[#CBD5E1] rounded bg-slate-50"
               />
               {gstr2bJson && (
                 <button
-                  onClick={() => setGstr2bJson('')}
+                  type="button"
+                  onClick={() => {
+                    setGstr2bJson('');
+                    setGstr2bFileName('');
+                  }}
                   className="h-[32px] px-3 rounded border border-[#CBD5E1] text-xs font-semibold bg-slate-50 hover:bg-slate-100"
                 >
-                  Clear JSON
+                  Clear Data
                 </button>
               )}
             </div>
             <div className="lg:col-span-2 bg-white border border-[#CBD5E1] rounded overflow-hidden">
-              <div className="px-3 py-2 bg-slate-50 border-b border-[#CBD5E1] text-xs font-bold uppercase text-slate-700">
-                Purchase Register vs GSTR-2B Match Status
+              <div className="px-3 py-2 bg-slate-50 border-b border-[#CBD5E1] flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold uppercase text-slate-700">
+                  Purchase Register vs GSTR-2B Match Status
+                </span>
+                {gstr2bResults.length > 0 && (
+                  <div className="flex items-center gap-1.5 text-[11px] font-mono">
+                    <span className="px-1.5 py-0.5 rounded bg-[#ECFDF5] text-[#047857] font-bold">
+                      Matched: {gstr2bResults.filter((r) => r.status === 'matched').length}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 font-bold">
+                      Mismatch: {gstr2bResults.filter((r) => r.status === 'amount_mismatch').length}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-[#FEF2F2] text-[#B91C1C] font-bold">
+                      Missing: {gstr2bResults.filter((r) => r.status === 'missing_in_books').length}
+                    </span>
+                  </div>
+                )}
               </div>
               <table className="w-full text-xs">
                 <thead>
@@ -873,6 +1009,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       </td>
                     </tr>
                   ))}
+                  {gstr2bResults.length === 0 && (
+                    <tr className="h-[44px]">
+                      <td colSpan={5} className="px-3 text-center text-slate-500">
+                        Upload a GST Portal GSTR-2B CSV/JSON file or paste rows on the left to match against your Purchase Register.
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -1095,9 +1238,19 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                             {res.matchedParty} ({res.matchReason})
                           </span>
                         ) : (
-                          <span className="px-2 py-0.5 rounded bg-[#FEF2F2] text-[#B91C1C] font-semibold">
-                            Unmatched in Books
-                          </span>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="px-2 py-0.5 rounded bg-[#FEF2F2] text-[#B91C1C] font-semibold">
+                              Unmatched
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void handleDraftVoucherFromBankRow(res.bankRow)}
+                              className="h-[24px] inline-flex items-center gap-1 px-2 rounded bg-[#0F172A] hover:bg-slate-800 text-white text-[11px] font-semibold whitespace-nowrap"
+                            >
+                              <Plus className="w-3 h-3" />
+                              Draft Voucher
+                            </button>
+                          </div>
                         )}
                       </td>
                     </tr>

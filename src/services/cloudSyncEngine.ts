@@ -263,7 +263,7 @@ export async function runUnifiedAutoSync(
 
   // Default: Supabase Live Multi-Device Shop Sync (strictly env-configured)
   if (provider === 'supabase' && isSupabaseConfigured && supabase) {
-    if (!membership) {
+    if (!profile || !membership || membership.shop_id === 'local-offline-shop') {
       return {
         ok: false,
         offline: true,
@@ -271,8 +271,8 @@ export async function runUnifiedAutoSync(
         pulled: 0,
         conflicts: 0,
         message: profile
-          ? 'Create or join a shop to start live multi-device sync.'
-          : 'Sign in with Google to enable live multi-device shop sync.',
+          ? 'Create or join a cloud shop to start live multi-device sync.'
+          : 'Offline local mode active — sign in with Google to enable live multi-device sync.',
       };
     }
 
@@ -390,7 +390,7 @@ export function subscribeRealtimeCloudSync(
   if (config.realtimeEnabled === false) return () => {};
 
   // 1. Primary: Supabase SDK Realtime `postgres_changes` filtered by `shop_id`
-  if (config.provider === 'supabase' && supabase && shopId) {
+  if (config.provider === 'supabase' && supabase && shopId && shopId !== 'local-offline-shop') {
     const client = supabase;
     const localDeviceId = getOrCreateDeviceId();
     const channel = client

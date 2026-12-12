@@ -19,12 +19,15 @@ import type {
   AccountingNotation,
   CompanySettings,
   DealerType,
+  InventoryItem,
   Invoice,
   JournalEntry,
   Language,
   Party,
   PartyRole,
+  PartySpecialRate,
   RokadEntry,
+  ShopRole,
   UserRoleProfile,
 } from '../types/models';
 import {
@@ -50,14 +53,20 @@ import {
   todayISO,
 } from '../i18n/translations';
 import { PurjaPrintModal } from './PurjaPrintModal';
-import { buildUpiPaymentUri } from '../utils/keyboardNav';
+import { TakadaByajTab } from './TakadaByajTab';
+import { buildTakadaFardiWhatsAppSummary } from '../engine/ezyParity';
+import { buildUpiPaymentUri, buildWhatsAppShareUrl } from '../utils/keyboardNav';
 
 interface PartiesFardiViewProps {
   lang: Language;
   notation: AccountingNotation;
   settings: CompanySettings;
   activeUser: UserRoleProfile;
+  shopRole?: ShopRole;
+  actorEmail?: string;
+  deviceVoucherPrefix?: string;
   parties: Party[];
+  items?: InventoryItem[];
   invoices: Invoice[];
   rokadEntries: RokadEntry[];
   journals: JournalEntry[];
@@ -68,12 +77,16 @@ export const PartiesFardiView: React.FC<PartiesFardiViewProps> = ({
   notation,
   settings,
   activeUser,
+  shopRole = 'OWNER',
+  actorEmail,
+  deviceVoucherPrefix = 'OWN-',
   parties,
+  items = [],
   invoices,
   rokadEntries,
   journals,
 }) => {
-  const [tab, setTab] = useState<'takada' | 'directory' | 'interest_sandbox' | 'alerts'>('takada');
+  const [tab, setTab] = useState<'takada_byaj' | 'takada' | 'directory' | 'interest_sandbox' | 'alerts'>('takada_byaj');
   const [search, setSearch] = useState('');
   const [cityFilter, setCityFilter] = useState('ALL');
   const [areaFilter, setAreaFilter] = useState('ALL');
@@ -100,11 +113,17 @@ export const PartiesFardiView: React.FC<PartiesFardiViewProps> = ({
   const [stateCode, setStateCode] = useState(settings.stateCode || '08');
   const [city, setCity] = useState('Jaipur');
   const [area, setArea] = useState('');
+  const [areaOrRoute, setAreaOrRoute] = useState('');
   const [accountHead, setAccountHead] = useState('Sundry Debtors');
   const [creditLimitAmount, setCreditLimitAmount] = useState('50000');
-  const [creditLimitDays, setCreditLimitDays] = useState('30');
+  const [creditLimitDays, setCreditLimitDays] = useState('15');
+  const [monthlyInterestRate, setMonthlyInterestRate] = useState('1.5');
   const [openingBalance, setOpeningBalance] = useState('0');
   const [defaultDiscountExpr, setDefaultDiscountExpr] = useState('');
+  const [specialRates, setSpecialRates] = useState<PartySpecialRate[]>([]);
+  const [srItemId, setSrItemId] = useState('');
+  const [srRate, setSrRate] = useState('');
+  const [srDisc, setSrDisc] = useState('');
   const [gstinLookupMsg, setGstinLookupMsg] = useState('');
 
   // Interest Calculator & Non-Destructive Sandbox Simulator state
@@ -263,11 +282,17 @@ export const PartiesFardiView: React.FC<PartiesFardiViewProps> = ({
     setStateCode(p.stateCode);
     setCity(p.city ?? 'Jaipur');
     setArea(p.area ?? '');
+    setAreaOrRoute(p.areaOrRoute ?? p.area ?? '');
     setAccountHead(p.accountHead ?? 'Sundry Debtors');
     setCreditLimitAmount(String(p.creditLimitAmount));
-    setCreditLimitDays(String(p.creditLimitDays));
+    setCreditLimitDays(String(p.creditDays ?? p.creditLimitDays ?? 15));
+    setMonthlyInterestRate(String(p.monthlyInterestRate ?? 1.5));
     setOpeningBalance(String(p.openingBalance));
     setDefaultDiscountExpr(p.defaultDiscountExpr ?? '');
+    setSpecialRates(p.specialRates ? [...p.specialRates] : []);
+    setSrItemId(items.find((i) => !i.is_deleted)?.id ?? '');
+    setSrRate('');
+    setSrDisc('');
     setGstinLookupMsg('');
     setShowAddParty(true);
   }
@@ -276,6 +301,9 @@ export const PartiesFardiView: React.FC<PartiesFardiViewProps> = ({
     e.preventDefault();
     if (!name.trim()) return;
     const st = INDIAN_STATES.find((s) => s.code === stateCode);
+    const resolvedRoute = areaOrRoute.trim() || area.trim() || 'Main Market';
+    const resolvedCreditDays = Math.max(0, Number(creditLimitDays) || 15);
+    const resolvedRate = Math.max(0, Number(monthlyInterestRate) || 1.5);
     await saveParty({
       id: editingPartyId ?? generateId('pty'),
       name: name.trim(),
@@ -290,13 +318,17 @@ export const PartiesFardiView: React.FC<PartiesFardiViewProps> = ({
       stateCode,
       stateName: st?.name ?? 'Rajasthan',
       city: city.trim() || 'Jaipur',
-      area: area.trim() || 'Main Market',
+      area: resolvedRoute,
+      areaOrRoute: resolvedRoute,
       accountHead: accountHead.trim() || 'Sundry Debtors',
-      address: `${area.trim() ? area.trim() + ', ' : ''}${city.trim()}`,
+      address: `${resolvedRoute ? resolvedRoute + ', ' : ''}${city.trim()}`,
       creditLimitAmount: Number(creditLimitAmount) || 0,
-      creditLimitDays: Number(creditLimitDays) || 30,
+      creditLimitDays: resolvedCreditDays,
+      creditDays: resolvedCreditDays,
+      monthlyInterestRate: resolvedRate,
       openingBalance: Number(openingBalance) || 0,
       defaultDiscountExpr: defaultDiscountExpr.trim(),
+      specialRates: specialRates.length > 0 ? specialRates : undefined,
       updated_at: Date.now(),
     });
     setShowAddParty(false);
@@ -365,12 +397,13 @@ export const PartiesFardiView: React.FC<PartiesFardiViewProps> = ({
       {/* Navigation & Filter Bar */}
       <div className="bg-white border border-[#CBD5E1] rounded px-3 py-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex border border-[#CBD5E1] rounded overflow-hidden bg-slate-100" role="tablist">
+          <div className="inline-flex flex-wrap border border-[#CBD5E1] rounded overflow-hidden bg-slate-100" role="tablist">
             {(
               [
-                ['takada', notation === 'mahajani' ? 'Takada / Fardi' : 'Outstanding'],
+                ['takada_byaj', 'Takada Fardi & Byaj'],
+                ['takada', notation === 'mahajani' ? 'Aging Summary' : 'Outstanding'],
                 ['directory', 'Party Master'],
-                ['interest_sandbox', 'Interest & Sandbox'],
+                ['interest_sandbox', 'Interest Sandbox'],
                 ['alerts', 'SMS / Email Alerts'],
               ] as const
             ).map(([k, lbl]) => (
@@ -426,7 +459,19 @@ export const PartiesFardiView: React.FC<PartiesFardiViewProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <a
+            href={buildWhatsAppShareUrl(
+              '',
+              buildTakadaFardiWhatsAppSummary(settings.firmName, filteredFardi, todayISO(), lang)
+            )}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="h-[30px] inline-flex items-center gap-1 px-2.5 text-xs font-semibold text-white bg-[#047857] rounded hover:bg-emerald-800 whitespace-nowrap"
+          >
+            <MessageCircle className="w-3.5 h-3.5" />
+            Share Fardi / WhatsApp
+          </a>
           <button
             type="button"
             onClick={() => {
@@ -459,6 +504,15 @@ export const PartiesFardiView: React.FC<PartiesFardiViewProps> = ({
               setAlias('');
               setPhone('');
               setGstin('');
+              setArea('');
+              setAreaOrRoute('');
+              setCreditLimitDays('15');
+              setMonthlyInterestRate('1.5');
+              setOpeningBalance('0');
+              setSpecialRates([]);
+              setSrItemId(items.find((i) => !i.is_deleted)?.id ?? '');
+              setSrRate('');
+              setSrDisc('');
               setGstinLookupMsg('');
               setShowAddParty(true);
             }}
@@ -476,6 +530,20 @@ export const PartiesFardiView: React.FC<PartiesFardiViewProps> = ({
         </div>
       )}
 
+      {/* TAB 0: TAKADA FARDI & BYAJ (FIFO OVERDUE & INTEREST ENGINE) */}
+      {tab === 'takada_byaj' && (
+        <TakadaByajTab
+          lang={lang}
+          settings={settings}
+          shopRole={shopRole}
+          actorEmail={actorEmail}
+          deviceVoucherPrefix={deviceVoucherPrefix}
+          parties={parties}
+          invoices={invoices}
+          rokadEntries={rokadEntries}
+        />
+      )}
+
       {/* TAB 1 & 2: TAKADA / FARDI & PARTY MASTER */}
       {(tab === 'takada' || tab === 'directory') && (
         <div className="bg-white border border-[#CBD5E1] rounded overflow-hidden">
@@ -489,6 +557,7 @@ export const PartiesFardiView: React.FC<PartiesFardiViewProps> = ({
                   <th className="px-2 text-right border-r border-slate-700">0–30d</th>
                   <th className="px-2 text-right border-r border-slate-700">31–60d</th>
                   <th className="px-2 text-right border-r border-slate-700">60+d</th>
+                  <th className="px-2 text-right border-r border-slate-700">Overdue Days</th>
                   <th className="px-2 border-r border-slate-700">Last Paid</th>
                   <th className="px-3 text-right">Actions (In-Place)</th>
                 </tr>
@@ -538,6 +607,21 @@ export const PartiesFardiView: React.FC<PartiesFardiViewProps> = ({
                     <td className="px-2 text-right font-mono font-semibold tabular-nums text-[#B91C1C] border-r border-slate-200">
                       {row.bucket60Plus > 0 ? formatINR(row.bucket60Plus, false) : '—'}
                     </td>
+                    <td className="px-2 text-right font-mono tabular-nums border-r border-slate-200">
+                      {row.netPending > 0 ? (
+                        row.overdueDays > 0 ? (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#FEF2F2] text-[#B91C1C] border border-red-200 font-bold text-[11px]">
+                            {row.overdueDays}d overdue
+                          </span>
+                        ) : row.oldestUnpaidDays > 0 ? (
+                          <span className="text-slate-600 text-[11px]">{row.oldestUnpaidDays}d</span>
+                        ) : (
+                          <span className="text-slate-400 text-[11px]">0d</span>
+                        )
+                      ) : (
+                        '—'
+                      )}
+                    </td>
                     <td className="px-2 font-mono text-[11px] text-slate-600 border-r border-slate-200">
                       {row.lastPaymentDate ? formatDisplayDate(row.lastPaymentDate) : '—'}
                     </td>
@@ -578,19 +662,19 @@ export const PartiesFardiView: React.FC<PartiesFardiViewProps> = ({
                             <CheckCircle2 className="w-3 h-3" />
                             Clear A/c
                           </button>
-                          {row.party.phone && (
-                            <a
-                              href={`https://wa.me/${(row.party.whatsapp || row.party.phone).replace(/\D/g, '')}?text=${encodeURIComponent(
-                                buildReminderMessage(row.party, row.netPending)
-                              )}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="h-[26px] inline-flex items-center gap-1 px-2 bg-[#047857] text-white rounded font-semibold hover:bg-emerald-800"
-                            >
-                              <MessageCircle className="w-3 h-3" />
-                              WhatsApp
-                            </a>
-                          )}
+                          <a
+                            href={buildWhatsAppShareUrl(
+                              row.party.whatsapp || row.party.phone || '',
+                              buildReminderMessage(row.party, row.netPending)
+                            )}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label={`Send WhatsApp reminder to ${row.party.name}`}
+                            className="h-[26px] inline-flex items-center gap-1 px-2 bg-[#047857] text-white rounded font-semibold hover:bg-emerald-800"
+                          >
+                            <MessageCircle className="w-3 h-3" />
+                            WhatsApp
+                          </a>
                         </>
                       )}
                     </td>
@@ -976,10 +1060,19 @@ export const PartiesFardiView: React.FC<PartiesFardiViewProps> = ({
                 </div>
               </div>
               <div>
-                <label className="block text-[11px] text-slate-600 mb-0.5">City / Area (for Takada)</label>
+                <label className="block text-[11px] text-slate-600 mb-0.5">City / Route or Area (for Takada Fardi)</label>
                 <div className="grid grid-cols-2 gap-1.5">
                   <input value={city} onChange={(e) => setCity(e.target.value)} placeholder="City" className="h-[34px] px-2 border border-[#CBD5E1] rounded" />
-                  <input value={area} onChange={(e) => setArea(e.target.value)} placeholder="Area" className="h-[34px] px-2 border border-[#CBD5E1] rounded" />
+                  <input
+                    aria-label="Route or Area"
+                    value={areaOrRoute}
+                    onChange={(e) => {
+                      setAreaOrRoute(e.target.value);
+                      setArea(e.target.value);
+                    }}
+                    placeholder="e.g. Market Yard / Station Rd"
+                    className="h-[34px] px-2 border border-[#CBD5E1] rounded"
+                  />
                 </div>
               </div>
               <div>
@@ -1001,12 +1094,116 @@ export const PartiesFardiView: React.FC<PartiesFardiViewProps> = ({
                 </div>
               </div>
               <div>
-                <label className="block text-[11px] text-slate-600 mb-0.5">Opening (+Lena/-Dena) & Credit Limit</label>
+                <label className="block text-[11px] text-slate-600 mb-0.5">Opening (+Lena/-Dena) &amp; Credit Limit ₹</label>
                 <div className="grid grid-cols-2 gap-1.5">
-                  <input type="number" value={openingBalance} onChange={(e) => setOpeningBalance(e.target.value)} className="h-[34px] px-2 font-mono border border-[#CBD5E1] rounded" />
-                  <input type="number" value={creditLimitAmount} onChange={(e) => setCreditLimitAmount(e.target.value)} className="h-[34px] px-2 font-mono border border-[#CBD5E1] rounded" />
+                  <input aria-label="Opening Balance" type="number" value={openingBalance} onChange={(e) => setOpeningBalance(e.target.value)} className="h-[34px] px-2 font-mono border border-[#CBD5E1] rounded" />
+                  <input aria-label="Credit Limit Amount" type="number" value={creditLimitAmount} onChange={(e) => setCreditLimitAmount(e.target.value)} className="h-[34px] px-2 font-mono border border-[#CBD5E1] rounded" />
                 </div>
               </div>
+              <div className="sm:col-span-2 grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] text-slate-600 mb-0.5">Credit Days (Default 15d)</label>
+                  <input
+                    aria-label="Credit Days"
+                    type="number"
+                    min="0"
+                    value={creditLimitDays}
+                    onChange={(e) => setCreditLimitDays(e.target.value)}
+                    className="w-full h-[34px] px-2 font-mono border border-[#CBD5E1] rounded"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-600 mb-0.5">Monthly Byaj Rate (%/month, Default 1.5%)</label>
+                  <input
+                    aria-label="Monthly Interest Rate"
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    value={monthlyInterestRate}
+                    onChange={(e) => setMonthlyInterestRate(e.target.value)}
+                    className="w-full h-[34px] px-2 font-mono border border-[#CBD5E1] rounded"
+                  />
+                </div>
+              </div>
+
+              {/* Party-Specific Rate List Overrides */}
+              {items.filter((i) => !i.is_deleted).length > 0 && (
+                <div className="sm:col-span-2 bg-slate-50 border border-slate-200 rounded p-2.5 space-y-2">
+                  <div className="text-[11px] font-semibold text-slate-700">
+                    Party-Specific Special Rate List (Auto-fills in Billing)
+                  </div>
+                  <div className="grid grid-cols-12 gap-1.5 items-end">
+                    <select
+                      aria-label="Special Rate Item"
+                      value={srItemId}
+                      onChange={(e) => setSrItemId(e.target.value)}
+                      className="col-span-5 h-[30px] px-1.5 border border-[#CBD5E1] rounded bg-white"
+                    >
+                      {items.filter((i) => !i.is_deleted).map((it) => (
+                        <option key={it.id} value={it.id}>{it.name}</option>
+                      ))}
+                    </select>
+                    <input
+                      aria-label="Special Rate Amount"
+                      type="number"
+                      step="0.01"
+                      placeholder="Rate ₹"
+                      value={srRate}
+                      onChange={(e) => setSrRate(e.target.value)}
+                      className="col-span-3 h-[30px] px-1.5 font-mono text-right border border-[#CBD5E1] rounded bg-white"
+                    />
+                    <input
+                      aria-label="Special Discount Expression"
+                      placeholder="Disc 5+2"
+                      value={srDisc}
+                      onChange={(e) => setSrDisc(e.target.value)}
+                      className="col-span-2 h-[30px] px-1.5 font-mono border border-[#CBD5E1] rounded bg-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const rateNum = Number(srRate);
+                        if (!srItemId || !Number.isFinite(rateNum) || rateNum <= 0) return;
+                        setSpecialRates((prev) => [
+                          ...prev.filter((r) => r.itemId !== srItemId),
+                          { itemId: srItemId, rate: rateNum, discountExpr: srDisc.trim() || undefined },
+                        ]);
+                        setSrRate('');
+                        setSrDisc('');
+                      }}
+                      className="col-span-2 h-[30px] bg-slate-800 text-white font-semibold rounded"
+                    >
+                      + Set
+                    </button>
+                  </div>
+                  {specialRates.length > 0 && (
+                    <div className="space-y-1">
+                      {specialRates.map((sr) => {
+                        const it = items.find((x) => x.id === sr.itemId);
+                        return (
+                          <div key={sr.itemId} className="flex items-center justify-between bg-white border border-slate-200 rounded px-2 py-1 text-[11px]">
+                            <span className="font-medium text-slate-800">{it?.name ?? sr.itemId}</span>
+                            <div className="flex items-center gap-2 font-mono">
+                              <span className="font-bold text-[#047857]">
+                                {formatINR(sr.rate)}{sr.discountExpr ? ` (${sr.discountExpr}%)` : ''}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setSpecialRates((prev) => prev.filter((x) => x.itemId !== sr.itemId))}
+                                className="text-slate-400 hover:text-[#B91C1C]"
+                                aria-label={`Remove special rate for ${it?.name ?? sr.itemId}`}
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="sm:col-span-2 flex justify-end gap-2 pt-2 border-t border-slate-200">
                 <button type="button" onClick={() => setShowAddParty(false)} className="h-[34px] px-3 border border-[#CBD5E1] rounded">Cancel</button>
                 <button type="submit" className="h-[34px] px-4 bg-[#0F172A] text-white font-semibold rounded">Save Party</button>

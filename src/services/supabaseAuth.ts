@@ -60,30 +60,8 @@ function normalizePermissions(
   };
 }
 
-/**
- * Queries Supabase `shop_members` + `shops` for the signed-in user's email / UID.
- */
-export async function fetchMembershipFromSupabase(
-  user: User
-): Promise<{ membership: ShopMembership | null; revoked: boolean }> {
-  if (!supabase) return { membership: null, revoked: false };
-  const email = (user.email ?? '').toLowerCase();
-  if (!email && !user.id) return { membership: null, revoked: false };
-
-  const { data, error } = await supabase
-    .from('shop_members')
-    .select(
-      'id, shop_id, user_id, email, display_name, role, device_prefix, permissions, is_active, joined_at, shops(id, name, gstin, financial_year)'
-    )
-    .or(`user_id.eq.${user.id},email.ilike.${email}`)
-    .order('joined_at', { ascending: false })
-    .limit(5);
-
-  if (error) {
-    throw new Error(error.message || 'Could not load shop membership from Supabase.');
-  }
-
-  const rows = (data ?? []) as Array<{
+function mapMembershipRow(
+  row: {
     id: string;
     shop_id: string;
     user_id?: string;
@@ -98,33 +76,84 @@ export async function fetchMembershipFromSupabase(
       | { id: string; name: string; gstin?: string; financial_year?: string }
       | Array<{ id: string; name: string; gstin?: string; financial_year?: string }>
       | null;
-  }>;
-
-  if (rows.length === 0) {
-    return { membership: null, revoked: false };
-  }
-
-  const activeRow = rows.find((r) => r.is_active) ?? rows[0];
-  const shopObj = Array.isArray(activeRow.shops) ? activeRow.shops[0] : activeRow.shops;
-  const role: ShopRole = activeRow.role || 'COUNTER_OPERATOR';
-
-  const membership: ShopMembership = {
-    member_id: activeRow.id,
-    shop_id: activeRow.shop_id,
+  },
+  user: User
+): ShopMembership {
+  const email = (user.email ?? '').toLowerCase();
+  const shopObj = Array.isArray(row.shops) ? row.shops[0] : row.shops;
+  const role: ShopRole = row.role || 'COUNTER_OPERATOR';
+  return {
+    member_id: row.id,
+    shop_id: row.shop_id,
     shop_name: shopObj?.name || 'My Shop',
     gstin: shopObj?.gstin || '',
     financial_year: shopObj?.financial_year || 'FY 2026-27',
-    user_id: activeRow.user_id || user.id,
-    email: activeRow.email || email,
-    display_name: activeRow.display_name || user.user_metadata?.full_name || email,
+    user_id: row.user_id || user.id,
+    email: row.email || email,
+    display_name: row.display_name || user.user_metadata?.full_name || email,
     role,
-    device_prefix: activeRow.device_prefix || (role === 'OWNER' ? 'OWN-' : role === 'ACCOUNTANT' ? 'ACC-' : 'C1-'),
-    permissions: normalizePermissions(role, activeRow.permissions),
-    is_active: Boolean(activeRow.is_active),
-    joined_at: activeRow.joined_at,
+    device_prefix:
+      row.device_prefix || (role === 'OWNER' ? 'OWN-' : role === 'ACCOUNTANT' ? 'ACC-' : 'C1-'),
+    permissions: normalizePermissions(role, row.permissions),
+    is_active: Boolean(row.is_active),
+    joined_at: row.joined_at,
   };
+}
 
-  return { membership, revoked: !membership.is_active };
+/**
+ * Fetches all shops owned or joined by the signed-in user for instant multi-shop switching.
+ */
+export async function fetchAllMembershipsFromSupabase(user: User): Promise<ShopMembership[]> {
+  if (!supabase) return [];
+  const email = (user.email ?? '').toLowerCase();
+  if (!email && !user.id) return [];
+
+  const { data, error } = await supabase
+    .from('shop_members')
+    .select(
+      'id, shop_id, user_id, email, display_name, role, device_prefix, permissions, is_active, joined_at, shops(id, name, gstin, financial_year)'
+    )
+    .or(`user_id.eq.${user.id},email.ilike.${email}`)
+    .order('joined_at', { ascending: false })
+    .limit(20);
+
+  if (error) {
+    throw new Error(error.message || 'Could not load shop memberships from Supabase.');
+  }
+
+  const rows = (data ?? []) as Array<Parameters<typeof mapMembershipRow>[0]>;
+  const seen = new Set<string>();
+  const list: ShopMembership[] = [];
+  for (const row of rows) {
+    if (seen.has(row.shop_id)) continue;
+    seen.add(row.shop_id);
+    list.push(mapMembershipRow(row, user));
+  }
+  return list;
+}
+
+/**
+ * Queries Supabase `shop_members` + `shops` for the signed-in user's email / UID.
+ */
+export async function fetchMembershipFromSupabase(
+  user: User
+): Promise<{ membership: ShopMembership | null; memberships: ShopMembership[]; revoked: boolean }> {
+  const all = await fetchAllMembershipsFromSupabase(user);
+  if (all.length === 0) {
+    return { membership: null, memberships: [], revoked: false };
+  }
+  const activeList = all.filter((m) => m.is_active);
+  const cached = getCachedMembershipSync();
+  const preferred =
+    (cached ? activeList.find((m) => m.shop_id === cached.shop_id) : undefined) ??
+    activeList[0] ??
+    all[0];
+
+  return {
+    membership: preferred,
+    memberships: activeList.length > 0 ? activeList : all,
+    revoked: !preferred.is_active,
+  };
 }
 
 /**
@@ -177,6 +206,7 @@ export function initSupabaseAuth(callbacks: {
   onSessionState: (state: {
     profile: GoogleUserProfile | null;
     membership: ShopMembership | null;
+    memberships?: ShopMembership[];
     needsOnboarding: boolean;
     error?: string;
   }) => void;
@@ -188,6 +218,7 @@ export function initSupabaseAuth(callbacks: {
     callbacks.onSessionState({
       profile: cachedProfile,
       membership: cachedMembership,
+      memberships: cachedMembership ? [cachedMembership] : [],
       needsOnboarding: isSupabaseConfigured && !cachedMembership,
     });
   }
@@ -234,7 +265,7 @@ export function initSupabaseAuth(callbacks: {
     }
 
     try {
-      const { membership } = await fetchMembershipFromSupabase(session.user);
+      const { membership, memberships } = await fetchMembershipFromSupabase(session.user);
       if (unmounted) return;
       setCachedMembershipSync(membership);
       await updateSyncMeta({ active_membership: membership }).catch(() => undefined);
@@ -250,6 +281,7 @@ export function initSupabaseAuth(callbacks: {
       callbacks.onSessionState({
         profile,
         membership,
+        memberships,
         needsOnboarding: !membership,
       });
     } catch (err) {
@@ -258,6 +290,7 @@ export function initSupabaseAuth(callbacks: {
       callbacks.onSessionState({
         profile,
         membership: fallbackMem,
+        memberships: fallbackMem ? [fallbackMem] : [],
         needsOnboarding: !fallbackMem,
         error: err instanceof Error ? err.message : 'Unable to verify shop membership.',
       });
@@ -326,16 +359,50 @@ export async function signOutSupabase(): Promise<void> {
 export async function createShopAsOwner(params: {
   shopName: string;
   gstin?: string;
+  stateCode?: string;
+  stateName?: string;
   financialYear?: string;
+  openingCashBalance?: number;
   profile: GoogleUserProfile | null;
 }): Promise<ShopMembership> {
-  const cleanName = params.shopName.trim();
-  if (!cleanName) {
-    throw new Error('Please enter your Shop Name.');
-  }
+  const cleanName = params.shopName.trim() || 'My Shop';
   const cleanGstin = (params.gstin ?? '').trim().toUpperCase();
   const fy = params.financialYear || 'FY 2026-27';
+  const openCash = Math.max(0, Number(params.openingCashBalance) || 0);
   const ownerPermissions = getDefaultPermissionsForRole('OWNER');
+
+  const applyOwnerDetailsToLocalDexie = async (shopPrefix: string) => {
+    const current = await db.settings.get('default');
+    if (!current) return;
+    const nextStateCode = params.stateCode || current.stateCode;
+    const nextStateName = params.stateName || current.stateName;
+    const updatedFirms = current.firms.map((f) =>
+      f.id === current.activeFirmId
+        ? {
+            ...f,
+            firmName: cleanName,
+            firmNameHi: cleanName,
+            gstin: cleanGstin,
+            financialYear: fy,
+            stateCode: nextStateCode,
+            stateName: nextStateName,
+          }
+        : f
+    );
+    await saveSettings({
+      ...current,
+      firmName: cleanName,
+      firmNameHi: cleanName,
+      gstin: cleanGstin,
+      financialYear: fy,
+      stateCode: nextStateCode,
+      stateName: nextStateName,
+      openingCashBalance: openCash,
+      deviceVoucherPrefix: shopPrefix,
+      firms: updatedFirms,
+      setupCompleted: true,
+    });
+  };
 
   if (supabase && params.profile) {
     const { data: userRes } = await supabase.auth.getUser();
@@ -396,30 +463,13 @@ export async function createShopAsOwner(params: {
     setCachedMembershipSync(membership);
     await updateSyncMeta({ active_membership: membership });
     await db.staff_members.put(membership);
-    await applyShopMembershipToLocalSettings(membership);
+    await applyOwnerDetailsToLocalDexie(membership.device_prefix || 'OWN-');
     await attachUserIdToPendingRecords(uid, membership.shop_id, email, 'OWNER');
     return membership;
   }
 
   // Offline / Unconfigured fallback: save locally to Dexie settings & staff table
-  const current = await db.settings.get('default');
-  if (current) {
-    const updatedFirms = current.firms.map((f) =>
-      f.id === current.activeFirmId
-        ? { ...f, firmName: cleanName, firmNameHi: cleanName, gstin: cleanGstin, financialYear: fy }
-        : f
-    );
-    await saveSettings({
-      ...current,
-      firmName: cleanName,
-      firmNameHi: cleanName,
-      gstin: cleanGstin,
-      financialYear: fy,
-      deviceVoucherPrefix: 'OWN-',
-      firms: updatedFirms,
-      setupCompleted: true,
-    });
-  }
+  await applyOwnerDetailsToLocalDexie('');
 
   const localMembership: ShopMembership = {
     member_id: 'local_owner',
@@ -455,8 +505,8 @@ export async function redeemShopInviteCode(params: {
   }
   const cleanName = (params.displayName || params.profile?.name || '').trim();
 
-  if (!supabase) {
-    // Allow local offline verification against Dexie invite_codes if testing offline
+  if (!supabase || !params.profile) {
+    // Allow local offline verification against Dexie invite_codes when signed out or offline
     const localCode = await db.invite_codes
       .where('code')
       .equals(cleanCode)
@@ -464,7 +514,9 @@ export async function redeemShopInviteCode(params: {
       .first();
     if (!localCode) {
       throw new Error(
-        'Cloud sync is offline/unconfigured and no matching local invite code was found on this device.'
+        isSupabaseConfigured && !params.profile
+          ? 'Please sign in with Google first to join a cloud shop with your Owner\'s 6-character invite code.'
+          : 'Cloud sync is offline/unconfigured and no matching local invite code was found on this device.'
       );
     }
     const role = localCode.role;
@@ -474,6 +526,8 @@ export async function redeemShopInviteCode(params: {
       member_id: generateId('mem'),
       shop_id: localCode.shop_id,
       shop_name: settings?.firmName || 'My Business',
+      gstin: settings?.gstin || '',
+      financial_year: settings?.financialYear || 'FY 2026-27',
       email: params.profile?.email || `${role.toLowerCase()}@local.shop`,
       display_name: cleanName || role,
       role,

@@ -1,20 +1,41 @@
 import React, { useMemo, useState } from 'react';
-import { Building2, CheckCircle2, AlertCircle } from 'lucide-react';
-import type { CompanySettings } from '../types/models';
-import { saveSettings } from '../db/database';
+import { Building2, CheckCircle2, AlertCircle, ArrowLeft } from 'lucide-react';
+import type { CompanySettings, ShopMembership } from '../types/models';
 import { validateAndLookupGstin } from '../engine/erpEngines';
 import { INDIAN_STATES } from '../i18n/translations';
 
+export interface OwnerCompanySetupPayload {
+  shopName: string;
+  gstin: string;
+  stateCode: string;
+  stateName: string;
+  financialYear: string;
+  openingCashBalance: number;
+}
+
 interface CompanySetupModalProps {
   settings: CompanySettings;
-  onComplete: () => void;
+  isSupabaseConfigured: boolean;
+  onCreateOwnerShop: (payload: OwnerCompanySetupPayload) => Promise<ShopMembership>;
+  onComplete: (membership: ShopMembership) => void;
+  onBack?: () => void;
 }
 
 const FINANCIAL_YEARS = ['FY 2025-26', 'FY 2026-27', 'FY 2027-28'];
 
+/**
+ * Onboarding State 3: OWNER_COMPANY_SETUP
+ * Triggered ONLY when the user explicitly clicks "Create My Shop (Owner)".
+ * Submitting "Start Clean Ledger" or "Skip" creates the `shops` row & `OWNER`
+ * `shop_members` row in Supabase (or local Dexie.js offline), initializes Dexie.js
+ * with the shop name, FY, and opening cash, and transitions directly to READY.
+ */
 export const CompanySetupModal: React.FC<CompanySetupModalProps> = ({
   settings,
+  isSupabaseConfigured,
+  onCreateOwnerShop,
   onComplete,
+  onBack,
 }) => {
   const [shopName, setShopName] = useState(
     settings.firmName === 'My Business' ? '' : settings.firmName
@@ -28,6 +49,7 @@ export const CompanySetupModal: React.FC<CompanySetupModalProps> = ({
     settings.openingCashBalance ? String(settings.openingCashBalance) : '0'
   );
   const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
 
   const gstinCheck = useMemo(() => {
     const trimmed = gstin.trim();
@@ -44,60 +66,39 @@ export const CompanySetupModal: React.FC<CompanySetupModalProps> = ({
     }
   };
 
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const commitOwnerShop = async (isSkip: boolean) => {
+    setErrorMsg('');
     setSaving(true);
     try {
-      const cleanName = shopName.trim() || 'My Business';
-      const cleanGstin = gstin.trim().toUpperCase();
+      const cleanName = shopName.trim() || (isSkip ? 'My Shop' : 'My Business');
+      const cleanGstin = isSkip ? '' : gstin.trim().toUpperCase();
       const stateObj = INDIAN_STATES.find((s) => s.code === stateCode);
       const stateName = stateObj?.name ?? settings.stateName;
-      const openCashNum = Math.max(0, Number(openingCash) || 0);
+      const openCashNum = isSkip ? 0 : Math.max(0, Number(openingCash) || 0);
 
-      const updatedFirms = settings.firms.map((f) =>
-        f.id === settings.activeFirmId
-          ? {
-              ...f,
-              firmName: cleanName,
-              firmNameHi: cleanName,
-              gstin: cleanGstin,
-              financialYear,
-              stateCode,
-              stateName,
-            }
-          : f
-      );
-
-      await saveSettings({
-        ...settings,
-        firmName: cleanName,
-        firmNameHi: cleanName,
+      const membership = await onCreateOwnerShop({
+        shopName: cleanName,
         gstin: cleanGstin,
-        financialYear,
         stateCode,
         stateName,
+        financialYear,
         openingCashBalance: openCashNum,
-        firms: updatedFirms,
-        setupCompleted: true,
       });
-      onComplete();
+      onComplete(membership);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to create shop.');
     } finally {
       setSaving(false);
     }
   };
 
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await commitOwnerShop(false);
+  };
+
   const handleSkip = async () => {
-    setSaving(true);
-    try {
-      await saveSettings({
-        ...settings,
-        openingCashBalance: 0,
-        setupCompleted: true,
-      });
-      onComplete();
-    } finally {
-      setSaving(false);
-    }
+    await commitOwnerShop(true);
   };
 
   return (
@@ -106,6 +107,7 @@ export const CompanySetupModal: React.FC<CompanySetupModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="company-setup-title"
+      data-onboarding-state="OWNER_COMPANY_SETUP"
     >
       <form
         onSubmit={handleSave}
@@ -116,11 +118,11 @@ export const CompanySetupModal: React.FC<CompanySetupModalProps> = ({
           <div className="flex items-center gap-2">
             <Building2 className="w-4 h-4 text-amber-400" />
             <h1 id="company-setup-title" className="text-sm font-bold tracking-tight">
-              Company Setup — Start Clean Ledger
+              Company Setup — Create My Shop (Owner)
             </h1>
           </div>
           <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-amber-300">
-            100% Offline
+            {isSupabaseConfigured ? 'Owner · Sync' : 'Owner · Offline'}
           </span>
         </div>
 
@@ -237,24 +239,43 @@ export const CompanySetupModal: React.FC<CompanySetupModalProps> = ({
               />
             </div>
           </div>
+
+          {errorMsg && (
+            <div className="px-2.5 py-1.5 rounded bg-[#FEF2F2] border border-red-300 text-[#B91C1C] text-[11px] font-semibold">
+              {errorMsg}
+            </div>
+          )}
         </div>
 
         {/* Footer Actions */}
         <div className="px-4 py-2.5 bg-slate-50 border-t border-[#CBD5E1] flex items-center justify-between gap-2">
-          <button
-            type="button"
-            disabled={saving}
-            onClick={handleSkip}
-            className="h-[32px] px-2.5 rounded border border-[#CBD5E1] bg-white hover:bg-slate-100 text-slate-700 text-xs font-medium"
-          >
-            Start with ₹0.00
-          </button>
+          <div className="flex items-center gap-1.5">
+            {onBack && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={onBack}
+                className="h-[32px] px-2.5 rounded border border-[#CBD5E1] bg-white hover:bg-slate-100 text-slate-700 text-xs font-medium inline-flex items-center gap-1"
+              >
+                <ArrowLeft className="w-3 h-3" />
+                <span>Back</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleSkip}
+              className="h-[32px] px-2.5 rounded border border-[#CBD5E1] bg-white hover:bg-slate-100 text-slate-700 text-xs font-medium"
+            >
+              Skip
+            </button>
+          </div>
           <button
             type="submit"
             disabled={saving}
-            className="h-[32px] px-4 rounded bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-semibold"
+            className="h-[32px] px-4 rounded bg-[#0F172A] hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-semibold"
           >
-            {saving ? 'Saving...' : 'Save & Open Ledger'}
+            {saving ? 'Creating Shop...' : 'Start Clean Ledger'}
           </button>
         </div>
       </form>

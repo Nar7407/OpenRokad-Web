@@ -2,6 +2,7 @@ import type {
   BankStatementRow,
   CompanySettings,
   Employee,
+  Gstr2bRecord,
   InventoryItem,
   Invoice,
   Party,
@@ -379,6 +380,7 @@ export function generateEwayBillJson(
         transMode: 1,
         transDistance: invoice.distanceKm || 50,
         transporterName: invoice.transporterName || 'Self / Local Transport',
+        transporterId: invoice.transporterId || '',
         vehicleNo: invoice.vehicleNo || 'RJ14GA0001',
         itemList: invoice.lines.map((l, idx) => ({
           itemNo: idx + 1,
@@ -395,6 +397,39 @@ export function generateEwayBillJson(
       },
     ],
   };
+}
+
+/**
+ * 7b. GSTR-2A / 2B CSV Parser
+ * Accepts CSV rows with columns:
+ * Supplier GSTIN, Supplier Name, Invoice No, Date, Taxable Value, GST Amount (or IGST, CGST, SGST)
+ */
+export function parseGstr2bCsv(csvText: string): Gstr2bRecord[] {
+  const lines = csvText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const rows: Gstr2bRecord[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const cols = lines[i].split(',').map((c) => c.replace(/^"|"$/g, '').trim());
+    if (cols.length < 5) continue;
+    if (i === 0 && /gstin|supplier|invoice/i.test(cols[0] + cols[1] + cols[2])) continue;
+    const taxableValue = Number(cols[4]) || 0;
+    const col5 = Number(cols[5]) || 0;
+    const col6 = Number(cols[6]) || 0;
+    const col7 = Number(cols[7]) || 0;
+    // Supports either single GST column (cols[5]) or IGST + CGST + SGST (cols[5..7])
+    const gstAmount = round2(cols.length >= 8 ? col5 + col6 + col7 : col5);
+    rows.push({
+      supplierGstin: (cols[0] || '').toUpperCase(),
+      supplierName: cols[1] || 'Unknown Supplier',
+      invoiceNo: cols[2] || '',
+      date: cols[3] || '',
+      taxableValue: round2(taxableValue),
+      gstAmount,
+    });
+  }
+  return rows;
 }
 
 /**

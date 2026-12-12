@@ -164,10 +164,13 @@ export interface Party {
   stateName: string;
   city?: string;
   area?: string;
+  areaOrRoute?: string; // Takada collection route e.g. Market Yard / Station Road
   accountHead?: string; // e.g. Sundry Debtors / Sundry Creditors / Indirect Expenses
   address: string;
   creditLimitAmount: number;
   creditLimitDays: number;
+  creditDays?: number; // Default 15 days for FIFO overdue & Byaj calculation
+  monthlyInterestRate?: number; // Default 1.5 %/month simple Byaj
   openingBalance: number; // Positive = Lena (Receivable), Negative = Dena (Payable)
   defaultDiscountExpr?: string;
   specialRates?: PartySpecialRate[];
@@ -239,6 +242,9 @@ export interface InventoryItem {
   gstPercent: number;
   cessPercent: number;
   taxSlabs?: TaxSlab[];
+  trackSerials?: boolean; // IMEI / Serial No. tracking per unit
+  isServiceItem?: boolean; // Labour / Transport / Service item (skips stock deduction)
+  isFixedAsset?: boolean; // Capital asset (routes to Fixed Assets A/c instead of Trading Stock)
   reorderLevel: number;
   openingStock: number;
   godownStock: Record<string, number>;
@@ -248,7 +254,15 @@ export interface InventoryItem {
   updated_at: number;
 }
 
-export type InvoiceType = 'sale' | 'purchase' | 'estimate' | 'challan' | 'stock_only';
+export type InvoiceType =
+  | 'sale'
+  | 'purchase'
+  | 'estimate'
+  | 'challan'
+  | 'vikray_parchi'
+  | 'sale_order'
+  | 'purchase_order'
+  | 'stock_only';
 
 export type TaxMode = 'exclusive' | 'inclusive';
 
@@ -268,9 +282,13 @@ export interface InvoiceLine {
   hsnCode: string;
   godownId: string;
   batchNo?: string;
+  serialNumbers?: string[]; // IMEI / Serial Nos billed on this line
   variantLabel?: string;
+  isServiceItem?: boolean;
+  isFixedAsset?: boolean;
   isReturn: boolean;
   qtyInput: string;
+  marka?: string; // Auto-saved Talpati breakdown (e.g. "49.5+48.5+50.0 (3 pcs = 148)") or item remark
   piecesCount: number;
   unitUsed: 'primary' | 'secondary' | 'quintal';
   unitLabel: string;
@@ -297,6 +315,8 @@ export interface InvoiceAddLess {
   freight: number; // भाड़ा
   hamali: number; // हमाली
   packing: number; // पैकिंग
+  mandiTax?: number; // मंडी शुल्क
+  brokerage?: number; // दलाली / Brokerage
   autoRoundOff: boolean;
   roundOffAmount: number;
 }
@@ -328,16 +348,63 @@ export interface Invoice {
   cashTendered: number;
   cashChange: number;
   convertedFromChallanId?: string;
+  convertedFromEstimateId?: string;
+  convertedFromOrderId?: string;
   convertedToInvoiceId?: string;
   vehicleNo?: string; // For E-Way Bill
   transporterName?: string;
+  transporterId?: string;
   distanceKm?: number;
+  totalTransportWeightKg?: number;
   attachments?: VoucherAttachment[];
   notes: string;
+  createdAt?: number;
+  lastEditedAt?: number;
+  printedAt?: number;
   actor_email?: string;
   actor_role?: ShopRole;
   device_prefix?: string;
   is_deleted?: boolean;
+  updated_at: number;
+}
+
+export interface HoldBillRow {
+  lineId: string;
+  itemId: string;
+  godownId: string;
+  variantLabel: string;
+  serialNumbers?: string[];
+  isReturn: boolean;
+  qtyInput: string;
+  marka?: string;
+  unitUsed: 'primary' | 'secondary' | 'quintal';
+  packetCount: number;
+  weightKg: number;
+  rate: number;
+  taxMode: TaxMode;
+  discountExpr: string;
+}
+
+export interface HoldBillCart {
+  id: string;
+  slotIndex: number; // 0..4 (max 5 active Hold Bill tabs)
+  label: string;
+  docType: InvoiceType;
+  partyId: string;
+  partyName: string;
+  date: string;
+  priceTier: 'wholesale' | 'semi_wholesale' | 'retail' | 'mrp';
+  paymentMode: 'credit' | 'cash' | 'upi' | 'bank';
+  isRcm: boolean;
+  vehicleNo: string;
+  amountReceived: string;
+  cashTendered: string;
+  notes: string;
+  addLess: InvoiceAddLess;
+  rows: HoldBillRow[];
+  estimatedTotal: number;
+  convertedFromChallanId?: string;
+  convertedFromEstimateId?: string;
   updated_at: number;
 }
 
@@ -360,6 +427,7 @@ export interface RokadEntry {
   bankReconciled?: boolean;
   narration: string;
   linkedInvoiceId?: string;
+  voucherType?: 'standard' | 'BYAJ_DEBIT';
   attachments?: VoucherAttachment[];
   actor_email?: string;
   actor_role?: ShopRole;
@@ -622,3 +690,18 @@ export interface BankStatementRow {
   withdrawal: number;
   deposit: number;
 }
+
+export interface AutoBackupSnapshot {
+  id: string; // e.g. auto_2026-12-12
+  date: string; // YYYY-MM-DD
+  createdAt: number;
+  firmName: string;
+  recordCounts: {
+    parties: number;
+    items: number;
+    invoices: number;
+    rokad: number;
+  };
+  payloadJson: string;
+}
+

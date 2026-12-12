@@ -26,7 +26,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { db, saveSettings } from './db/database';
+import { db, saveAutoBackupSnapshot, saveSettings } from './db/database';
 import { initializeSystemDefaults } from './db/seed';
 import {
   buildAllJournals,
@@ -52,6 +52,7 @@ import { QuickPartyModal } from './components/InlineMasterModals';
 import { InvoicePrintModal } from './components/InvoicePrintModal';
 import { CloudSyncHeaderControl } from './components/CloudSyncHeaderControl';
 import { ShopOnboardingModal } from './components/ShopOnboardingModal';
+import { SignedOutWelcomeModal } from './components/SignedOutWelcomeModal';
 import { useAutoSync } from './hooks/useAutoSync';
 import {
   canAccessModule,
@@ -304,10 +305,10 @@ export default function App() {
     pinTargetUser,
   ]);
 
-  // Auto-Backup on Exit (writes lightweight snapshot timestamp + envelopes to localStorage without blocking unload)
+  // Auto-Backup on Tab Hide / Exit (writes rolling 7-day Dexie snapshot + localStorage fallback)
   useEffect(() => {
-    if (!settings?.syncConfig?.autoBackupOnExit) return;
-    const handleUnload = () => {
+    if (settings?.syncConfig?.autoBackupOnExit === false) return;
+    const writeExitMeta = () => {
       try {
         localStorage.setItem(
           'khatapanna_last_exit_backup',
@@ -318,8 +319,22 @@ export default function App() {
         // Ignore storage quota issues on unload
       }
     };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        writeExitMeta();
+        void saveAutoBackupSnapshot().catch(() => {});
+      }
+    };
+    const handleUnload = () => {
+      writeExitMeta();
+      void saveAutoBackupSnapshot().catch(() => {});
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('beforeunload', handleUnload);
-    return () => window.removeEventListener('beforeunload', handleUnload);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('beforeunload', handleUnload);
+    };
   }, [settings?.syncConfig?.autoBackupOnExit, syncEvents]);
 
   const toggleLanguage = async () => {
@@ -511,7 +526,11 @@ export default function App() {
             notation={notation}
             settings={settings}
             activeUser={activeUser}
+            shopRole={shopRole}
+            actorEmail={effectiveAccess.actorEmail}
+            deviceVoucherPrefix={deviceVoucherPrefix}
             parties={parties}
+            items={items}
             invoices={invoices}
             rokadEntries={rokadEntries}
             journals={journals}
@@ -521,6 +540,7 @@ export default function App() {
         return (
           <InventoryView
             lang={lang}
+            firmName={settings.firmName}
             items={items}
             godowns={godowns}
             transfers={stockTransfers}
@@ -617,15 +637,32 @@ export default function App() {
             <span className="text-slate-600 hidden sm:inline shrink-0">|</span>
             <select
               aria-label="Active Company"
-              value={settings.activeFirmId}
-              onChange={(e) => handleQuickSwitchFirm(e.target.value)}
-              className="hidden sm:block h-[28px] max-w-[145px] 2xl:max-w-[200px] min-w-[90px] truncate bg-slate-800/90 text-[#F8FAFC] border border-slate-700 rounded px-1.5 text-xs font-medium"
+              value={
+                autoSync.availableShops.length > 0 && autoSync.membership
+                  ? `shop:${autoSync.membership.shop_id}`
+                  : settings.activeFirmId
+              }
+              onChange={(e) => {
+                const val = e.target.value;
+                if (val.startsWith('shop:')) {
+                  void autoSync.switchActiveShop(val.slice(5));
+                } else {
+                  handleQuickSwitchFirm(val);
+                }
+              }}
+              className="hidden sm:block h-[28px] max-w-[165px] 2xl:max-w-[215px] min-w-[95px] truncate bg-slate-800/90 text-[#F8FAFC] border border-slate-700 rounded px-1.5 text-xs font-medium"
             >
-              {settings.firms.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {lang === 'hi' ? f.firmNameHi : f.firmName}
-                </option>
-              ))}
+              {autoSync.availableShops.length > 0
+                ? autoSync.availableShops.map((shop) => (
+                    <option key={shop.shop_id} value={`shop:${shop.shop_id}`}>
+                      {shop.shop_name} ({shop.role === 'OWNER' ? 'Owner' : shop.role})
+                    </option>
+                  ))
+                : settings.firms.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {lang === 'hi' ? f.firmNameHi : f.firmName}
+                    </option>
+                  ))}
             </select>
             {settings.gstin && (
               <span className="hidden 2xl:inline-block font-mono text-[11px] text-slate-400 shrink-0">
@@ -992,25 +1029,44 @@ export default function App() {
         </main>
       </div>
 
-      {/* ZERO-SETUP SHOP ONBOARDING MODAL (CREATE SHOP / JOIN WITH 6-CHAR INVITE CODE) */}
-      {autoSync.onboardingModalOpen && (
+      {/* STATE 1: SIGNED_OUT — Sign in with Google or Continue in Offline Local Mode (NEVER auto-opens Company Setup) */}
+      {autoSync.onboardingState === 'SIGNED_OUT' && (
+        <SignedOutWelcomeModal
+          isSupabaseConfigured={autoSync.isSupabaseConfigured}
+          isSigningIn={autoSync.isSigningIn}
+          authError={autoSync.authError}
+          onSignInWithGoogle={autoSync.signIn}
+          onContinueOffline={autoSync.continueOfflineLocalMode}
+          onOpenShopChoice={autoSync.openOnboardingModal}
+        />
+      )}
+
+      {/* STATE 2: NEEDS_SHOP_CHOICE — Two-option modal: Create My Shop (Owner) vs Join Shop with Owner's Code (Staff) */}
+      {autoSync.onboardingState === 'NEEDS_SHOP_CHOICE' && (
         <ShopOnboardingModal
           profile={autoSync.profile}
           isSupabaseConfigured={autoSync.isSupabaseConfigured}
-          defaultShopName={settings.firmName}
           canDismiss={!autoSync.needsShopOnboarding}
-          onCreateShop={(name) => autoSync.createShop(name, settings.gstin, settings.financialYear)}
+          onChooseCreateOwnerShop={autoSync.chooseCreateOwnerShop}
           onJoinShop={(code, displayName) => autoSync.joinShopWithCode(code, displayName)}
-          onComplete={() => {
+          onJoinedSuccess={() => {
             openAndFocusTab('rokad');
           }}
           onDismiss={autoSync.dismissOnboardingModal}
         />
       )}
 
-      {/* FIRST-LAUNCH COMPANY SETUP MODAL (when offline / not in shop onboarding) */}
-      {!settings.setupCompleted && !autoSync.onboardingModalOpen && (
-        <CompanySetupModal settings={settings} onComplete={() => {}} />
+      {/* STATE 3: OWNER_COMPANY_SETUP — Triggered ONLY when the user explicitly clicks "Create My Shop (Owner)" */}
+      {autoSync.onboardingState === 'OWNER_COMPANY_SETUP' && (
+        <CompanySetupModal
+          settings={settings}
+          isSupabaseConfigured={autoSync.isSupabaseConfigured}
+          onCreateOwnerShop={(payload) => autoSync.createShop(payload)}
+          onComplete={() => {
+            openAndFocusTab('rokad');
+          }}
+          onBack={autoSync.backToShopChoice}
+        />
       )}
 
       {/* PIN VERIFICATION MODAL FOR ROLE SWITCH */}

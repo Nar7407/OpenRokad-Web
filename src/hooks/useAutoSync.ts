@@ -8,8 +8,15 @@ import type {
   ShopMembership,
   SyncLogEntry,
 } from '../types/models';
+import {
+  getOfflineLocalModeAcceptedSync,
+  resolveOnboardingState,
+  setOfflineLocalModeAcceptedSync,
+  type OnboardingState,
+} from '../engine/onboardingState';
 import { db, setCachedMembershipSync, subscribeToLocalWrites, updateSyncMeta } from '../db/database';
 import {
+  applyShopMembershipToLocalSettings,
   createShopAsOwner,
   fetchShopInviteCodes,
   fetchShopMembers,
@@ -26,10 +33,21 @@ import {
 
 export type SyncVisualState = 'synced' | 'syncing' | 'offline' | 'error';
 
+export interface CreateShopPayload {
+  shopName: string;
+  gstin?: string;
+  stateCode?: string;
+  stateName?: string;
+  financialYear?: string;
+  openingCashBalance?: number;
+}
+
 export interface AutoSyncController {
   isSupabaseConfigured: boolean;
+  onboardingState: OnboardingState;
   profile: GoogleUserProfile | null;
   membership: ShopMembership | null;
+  availableShops: ShopMembership[];
   needsShopOnboarding: boolean;
   onboardingModalOpen: boolean;
   isOnline: boolean;
@@ -45,18 +63,39 @@ export interface AutoSyncController {
   signIn: () => Promise<void>;
   signOut: () => Promise<void>;
   syncNow: () => Promise<void>;
-  createShop: (shopName: string, gstin?: string, financialYear?: string) => Promise<ShopMembership>;
+  createShop: (payload: CreateShopPayload) => Promise<ShopMembership>;
   joinShopWithCode: (code: string, displayName?: string) => Promise<ShopMembership>;
+  switchActiveShop: (shopId: string) => Promise<void>;
   refreshShopTeam: () => Promise<void>;
+  continueOfflineLocalMode: () => void;
   openOnboardingModal: () => void;
   dismissOnboardingModal: () => void;
+  chooseCreateOwnerShop: () => void;
+  backToShopChoice: () => void;
+}
+
+function hasAutostartParam(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return new URLSearchParams(window.location.search).get('autostart') === '1';
+  } catch {
+    return false;
+  }
 }
 
 export function useAutoSync(settings: CompanySettings | undefined): AutoSyncController {
   const [profile, setProfile] = useState<GoogleUserProfile | null>(null);
   const [membership, setMembership] = useState<ShopMembership | null>(null);
+  const [availableShops, setAvailableShops] = useState<ShopMembership[]>([]);
   const [needsShopOnboarding, setNeedsShopOnboarding] = useState(false);
-  const [onboardingModalOpen, setOnboardingModalOpen] = useState(false);
+
+  // Explicit 4-state onboarding transition controls
+  const [offlineLocalModeAccepted, setOfflineLocalModeAccepted] = useState<boolean>(() =>
+    getOfflineLocalModeAcceptedSync()
+  );
+  const [manualShopChoiceRequested, setManualShopChoiceRequested] = useState(false);
+  const [ownerCompanySetupRequested, setOwnerCompanySetupRequested] = useState(false);
+
   const [isOnline, setIsOnline] = useState<boolean>(
     typeof navigator === 'undefined' ? true : navigator.onLine
   );
@@ -113,6 +152,26 @@ export function useAutoSync(settings: CompanySettings | undefined): AutoSyncCont
       [activeShopKey]
     ) ?? [];
 
+  const onboardingState: OnboardingState = useMemo(
+    () =>
+      resolveOnboardingState({
+        hasProfile: Boolean(profile),
+        hasActiveMembership: Boolean(membership),
+        offlineLocalModeAccepted: offlineLocalModeAccepted || Boolean(settings?.setupCompleted),
+        ownerCompanySetupRequested,
+        manualShopChoiceRequested,
+        autostartBypass: hasAutostartParam(),
+      }),
+    [
+      profile,
+      membership,
+      offlineLocalModeAccepted,
+      settings?.setupCompleted,
+      ownerCompanySetupRequested,
+      manualShopChoiceRequested,
+    ]
+  );
+
   const refreshShopTeam = useCallback(async () => {
     const sid = membershipRef.current?.shop_id;
     await Promise.all([
@@ -143,7 +202,7 @@ export function useAutoSync(settings: CompanySettings | undefined): AutoSyncCont
       if (
         activeSettings.syncConfig.provider === 'supabase' &&
         isSupabaseConfigured &&
-        !activeMembership
+        (!activeProfile || !activeMembership || activeMembership.shop_id === 'local-offline-shop')
       ) {
         return;
       }
@@ -188,21 +247,34 @@ export function useAutoSync(settings: CompanySettings | undefined): AutoSyncCont
   // 1. Offline-resilient Supabase Auth + Shop Membership listener
   useEffect(() => {
     const unsub = initSupabaseAuth({
-      onSessionState: ({ profile: nextProfile, membership: nextMembership, needsOnboarding, error }) => {
+      onSessionState: ({
+        profile: nextProfile,
+        membership: nextMembership,
+        memberships: nextMemberships,
+        needsOnboarding,
+        error,
+      }) => {
         setProfile(nextProfile);
         profileRef.current = nextProfile;
         setMembership(nextMembership);
         membershipRef.current = nextMembership;
-        setNeedsShopOnboarding(needsOnboarding);
-        if (needsOnboarding) {
-          setOnboardingModalOpen(true);
+        if (nextMemberships) {
+          setAvailableShops(nextMemberships);
+        } else if (nextMembership) {
+          setAvailableShops((prev) =>
+            prev.some((s) => s.shop_id === nextMembership.shop_id) ? prev : [nextMembership, ...prev]
+          );
         }
-        if (error) setAuthError(error);
+        setNeedsShopOnboarding(needsOnboarding);
         if (nextMembership) {
+          // Active shop member -> transition straight to READY (never Company Setup)
+          setOwnerCompanySetupRequested(false);
+          setManualShopChoiceRequested(false);
           void fetchShopMembers(nextMembership.shop_id).catch(() => []);
           void fetchShopInviteCodes(nextMembership.shop_id).catch(() => []);
           void executeSync(nextProfile, nextMembership);
         }
+        if (error) setAuthError(error);
       },
     });
     return unsub;
@@ -290,7 +362,7 @@ export function useAutoSync(settings: CompanySettings | undefined): AutoSyncCont
 
   // 5. Live Supabase Realtime `postgres_changes` on `sync_events` (filtered by `shop_id`)
   useEffect(() => {
-    if (!settings || !isOnline || !membership?.shop_id) return;
+    if (!settings || !isOnline || !profile || !membership?.shop_id || membership.shop_id === 'local-offline-shop') return;
     if (!membership.is_active) return;
     return subscribeRealtimeCloudSync(settings.syncConfig, membership.shop_id, () => {
       setLastMessage('Live update received from shop counter');
@@ -299,6 +371,7 @@ export function useAutoSync(settings: CompanySettings | undefined): AutoSyncCont
     settings?.syncConfig.provider,
     settings?.syncConfig.endpointUrl,
     settings?.syncConfig.realtimeEnabled,
+    profile?.google_sub,
     membership?.shop_id,
     membership?.is_active,
     isOnline,
@@ -306,7 +379,7 @@ export function useAutoSync(settings: CompanySettings | undefined): AutoSyncCont
 
   // 6. Live Supabase Realtime `postgres_changes` on `shop_members` (instant permission toggles & Revoke Access)
   useEffect(() => {
-    if (!isOnline || !membership?.shop_id) return;
+    if (!isOnline || !profile || !membership?.shop_id || membership.shop_id === 'local-offline-shop') return;
     return subscribeToShopMembersRealtime(membership.shop_id, (updatedMember) => {
       const current = membershipRef.current;
       if (
@@ -332,7 +405,6 @@ export function useAutoSync(settings: CompanySettings | undefined): AutoSyncCont
   const signIn = useCallback(async () => {
     setAuthError('');
     if (!isSupabaseConfigured) {
-      // Friendly guidance + allow local shop onboarding without hard crash
       setAuthError(
         'Offline Dexie.js mode: Set VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY to activate live Google Sign-In & multi-device sync.'
       );
@@ -353,24 +425,65 @@ export function useAutoSync(settings: CompanySettings | undefined): AutoSyncCont
     profileRef.current = null;
     setMembership(null);
     membershipRef.current = null;
+    setAvailableShops([]);
     setNeedsShopOnboarding(false);
-    setOnboardingModalOpen(false);
+    setManualShopChoiceRequested(false);
+    setOwnerCompanySetupRequested(false);
+    setOfflineLocalModeAccepted(false);
+    setOfflineLocalModeAcceptedSync(false);
     setAuthError('');
     setLastError('');
   }, []);
 
+  const continueOfflineLocalMode = useCallback(() => {
+    setOfflineLocalModeAccepted(true);
+    setOfflineLocalModeAcceptedSync(true);
+    setManualShopChoiceRequested(false);
+    setOwnerCompanySetupRequested(false);
+  }, []);
+
+  const openOnboardingModal = useCallback(() => {
+    setOwnerCompanySetupRequested(false);
+    setManualShopChoiceRequested(true);
+  }, []);
+
+  const dismissOnboardingModal = useCallback(() => {
+    setManualShopChoiceRequested(false);
+    setOwnerCompanySetupRequested(false);
+  }, []);
+
+  const chooseCreateOwnerShop = useCallback(() => {
+    setManualShopChoiceRequested(false);
+    setOwnerCompanySetupRequested(true);
+  }, []);
+
+  const backToShopChoice = useCallback(() => {
+    setOwnerCompanySetupRequested(false);
+    setManualShopChoiceRequested(true);
+  }, []);
+
   const createShop = useCallback(
-    async (shopName: string, gstin?: string, financialYear?: string) => {
+    async (payload: CreateShopPayload) => {
       const created = await createShopAsOwner({
-        shopName,
-        gstin,
-        financialYear,
+        shopName: payload.shopName,
+        gstin: payload.gstin,
+        stateCode: payload.stateCode,
+        stateName: payload.stateName,
+        financialYear: payload.financialYear,
+        openingCashBalance: payload.openingCashBalance,
         profile: profileRef.current,
       });
       setMembership(created);
       membershipRef.current = created;
+      setAvailableShops((prev) => [
+        created,
+        ...prev.filter((s) => s.shop_id !== created.shop_id),
+      ]);
       setNeedsShopOnboarding(false);
-      setOnboardingModalOpen(false);
+      setOwnerCompanySetupRequested(false);
+      setManualShopChoiceRequested(false);
+      setOfflineLocalModeAccepted(true);
+      setOfflineLocalModeAcceptedSync(true);
       await refreshShopTeam();
       await executeSync(profileRef.current, created);
       return created;
@@ -385,15 +498,42 @@ export function useAutoSync(settings: CompanySettings | undefined): AutoSyncCont
         displayName,
         profile: profileRef.current,
       });
+      // Staff invite-code path: transition directly to READY — NEVER show Company Setup
       setMembership(joined);
       membershipRef.current = joined;
+      setAvailableShops((prev) => [
+        joined,
+        ...prev.filter((s) => s.shop_id !== joined.shop_id),
+      ]);
       setNeedsShopOnboarding(false);
-      setOnboardingModalOpen(false);
+      setOwnerCompanySetupRequested(false);
+      setManualShopChoiceRequested(false);
+      setOfflineLocalModeAccepted(true);
+      setOfflineLocalModeAcceptedSync(true);
       await refreshShopTeam();
       await executeSync(profileRef.current, joined);
       return joined;
     },
     [executeSync, refreshShopTeam]
+  );
+
+  const switchActiveShop = useCallback(
+    async (shopId: string) => {
+      const target = availableShops.find((s) => s.shop_id === shopId);
+      if (!target) return;
+      setMembership(target);
+      membershipRef.current = target;
+      setCachedMembershipSync(target);
+      await updateSyncMeta({
+        active_membership: target,
+        last_pulled_at: 0,
+      }).catch(() => undefined);
+      await applyShopMembershipToLocalSettings(target, settingsRef.current);
+      setLastMessage(`Switched active shop to ${target.shop_name}`);
+      await refreshShopTeam();
+      await executeSync(profileRef.current, target);
+    },
+    [availableShops, executeSync, refreshShopTeam]
   );
 
   const syncNow = useCallback(async () => {
@@ -404,20 +544,26 @@ export function useAutoSync(settings: CompanySettings | undefined): AutoSyncCont
   const syncState: SyncVisualState = useMemo(() => {
     if (isSyncing) return 'syncing';
     if (!isOnline) return 'offline';
-    if (!isSupabaseConfigured && settings?.syncConfig.provider === 'supabase' && !settings.syncConfig.endpointUrl) {
+    if (
+      settings?.syncConfig.provider === 'supabase' &&
+      (!isSupabaseConfigured || !profile || !membership || membership.shop_id === 'local-offline-shop') &&
+      !settings.syncConfig.endpointUrl
+    ) {
       return 'offline';
     }
     if (settings?.syncConfig.provider === 'none') return 'offline';
     if (lastError) return 'error';
     return 'synced';
-  }, [isSyncing, isOnline, settings?.syncConfig.provider, settings?.syncConfig.endpointUrl, lastError]);
+  }, [isSyncing, isOnline, settings?.syncConfig.provider, settings?.syncConfig.endpointUrl, profile, membership, lastError]);
 
   return {
     isSupabaseConfigured,
+    onboardingState,
     profile,
     membership,
+    availableShops,
     needsShopOnboarding,
-    onboardingModalOpen,
+    onboardingModalOpen: onboardingState === 'NEEDS_SHOP_CHOICE',
     isOnline,
     isSigningIn,
     authError,
@@ -433,8 +579,12 @@ export function useAutoSync(settings: CompanySettings | undefined): AutoSyncCont
     syncNow,
     createShop,
     joinShopWithCode,
+    switchActiveShop,
     refreshShopTeam,
-    openOnboardingModal: () => setOnboardingModalOpen(true),
-    dismissOnboardingModal: () => setOnboardingModalOpen(false),
+    continueOfflineLocalMode,
+    openOnboardingModal,
+    dismissOnboardingModal,
+    chooseCreateOwnerShop,
+    backToShopChoice,
   };
 }
