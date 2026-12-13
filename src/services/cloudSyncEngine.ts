@@ -16,6 +16,7 @@ import {
   getPendingOutboxRecords,
   getSyncMeta,
   markAllEventsSynced,
+  markOutboxRecordsFailed,
   markOutboxRecordsSynced,
   updateSyncMeta,
 } from '../db/database';
@@ -111,9 +112,12 @@ export async function syncWithSupabaseShop(
   const since = meta.last_pulled_at || 0;
   const now = Date.now();
 
-  // 1. Collect all pending local outbox & sync_events records to push
+  // 1. Collect all pending/failed local outbox & sync_events records to push
   const pendingOutbox = await getPendingOutboxRecords();
-  const pendingEvents = await db.sync_events.where('sync_status').equals('pending').toArray();
+  const pendingEvents = await db.sync_events
+    .where('sync_status')
+    .anyOf(['pending', 'failed'])
+    .toArray();
   const dedupedByEnvelopeId = new Map<string, SyncEnvelope>();
 
   for (const ev of pendingEvents) {
@@ -149,6 +153,11 @@ export async function syncWithSupabaseShop(
       .upsert(rows, { onConflict: 'shop_id,id' });
 
     if (pushErr) {
+      await markOutboxRecordsFailed(
+        pendingOutbox.map((r) => r.id),
+        toPush.map((e) => e.id),
+        pushErr.message
+      ).catch(() => undefined);
       throw new Error(`Supabase push failed: ${pushErr.message}`);
     }
 

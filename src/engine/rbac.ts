@@ -1,4 +1,5 @@
 import type {
+  Language,
   ShopMemberPermissions,
   ShopMembership,
   ShopRole,
@@ -16,9 +17,9 @@ export type AppModuleId =
   | 'sync';
 
 export const SHOP_ROLE_LABELS: Record<ShopRole, { en: string; hi: string; short: string }> = {
-  OWNER: { en: 'Owner', hi: 'मालिक (Owner)', short: 'Owner' },
-  MANAGER: { en: 'Manager', hi: 'मैनेजर', short: 'Manager' },
-  ACCOUNTANT: { en: 'Accountant', hi: 'मुनीम / अकाउंटेंट', short: 'Accountant' },
+  OWNER: { en: 'Owner', hi: 'मालिक', short: 'Owner' },
+  MANAGER: { en: 'Manager', hi: 'प्रबंधक', short: 'Manager' },
+  ACCOUNTANT: { en: 'Accountant', hi: 'मुनीम', short: 'Accountant' },
   COUNTER_OPERATOR: { en: 'Counter Operator', hi: 'काउंटर ऑपरेटर', short: 'Counter' },
 };
 
@@ -218,14 +219,19 @@ export function resolveEffectiveAccess(
 export function canAccessModule(
   moduleId: AppModuleId,
   permissions: ShopMemberPermissions,
-  role: ShopRole
+  role: ShopRole,
+  lang: Language = 'en'
 ): { allowed: boolean; reason?: string } {
+  const roleName = SHOP_ROLE_LABELS[role][lang];
   switch (moduleId) {
     case 'reports':
       if (!permissions.canViewGST && !permissions.canViewProfit) {
         return {
           allowed: false,
-          reason: `Role "${SHOP_ROLE_LABELS[role].en}" is restricted from GST & Final A/c reports. Ask the Shop Owner to enable GST/Profit access.`,
+          reason:
+            lang === 'hi'
+              ? `भूमिका "${roleName}" के लिए जीएसटी और फाइनल खाते रिपोर्ट प्रतिबंधित हैं। अनुमति हेतु दुकान मालिक से संपर्क करें।`
+              : `Role "${roleName}" is restricted from GST & Final A/c reports. Ask the Shop Owner to enable GST/Profit access.`,
         };
       }
       return { allowed: true };
@@ -233,7 +239,10 @@ export function canAccessModule(
       if (!permissions.canEditPurchaseRate) {
         return {
           allowed: false,
-          reason: `Role "${SHOP_ROLE_LABELS[role].en}" cannot create or modify Purchase Bills or Purchase Rates.`,
+          reason:
+            lang === 'hi'
+              ? `भूमिका "${roleName}" खरीद बिल या खरीद भाव बनाने या बदलने हेतु अधिकृत नहीं है।`
+              : `Role "${roleName}" cannot create or modify Purchase Bills or Purchase Rates.`,
         };
       }
       return { allowed: true };
@@ -241,7 +250,10 @@ export function canAccessModule(
       if (!permissions.canViewRokad) {
         return {
           allowed: false,
-          reason: `Role "${SHOP_ROLE_LABELS[role].en}" does not have Rokad Panna access.`,
+          reason:
+            lang === 'hi'
+              ? `भूमिका "${roleName}" को रोकड़ पन्ना देखने की अनुमति नहीं है।`
+              : `Role "${roleName}" does not have Rokad Panna access.`,
         };
       }
       return { allowed: true };
@@ -249,7 +261,10 @@ export function canAccessModule(
       if (!permissions.canCreateBills && !permissions.canEditBills) {
         return {
           allowed: false,
-          reason: 'Billing access is currently disabled for this account.',
+          reason:
+            lang === 'hi'
+              ? 'इस खाते के लिए बिलिंग अनुमति वर्तमान में बंद है।'
+              : 'Billing access is currently disabled for this account.',
         };
       }
       return { allowed: true };
@@ -257,7 +272,10 @@ export function canAccessModule(
       if (role === 'COUNTER_OPERATOR' && !permissions.canViewProfit && !permissions.canManageStock) {
         return {
           allowed: false,
-          reason: 'Payroll & ERP Tools are restricted to Owner, Manager, and Accountant roles.',
+          reason:
+            lang === 'hi'
+              ? 'वेतन व टूल्स केवल मालिक, प्रबंधक और मुनीम के लिए उपलब्ध हैं।'
+              : 'Payroll & ERP Tools are restricted to Owner, Manager, and Accountant roles.',
         };
       }
       return { allowed: true };

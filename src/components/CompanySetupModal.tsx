@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { Building2, CheckCircle2, AlertCircle, ArrowLeft } from 'lucide-react';
-import type { CompanySettings, ShopMembership } from '../types/models';
+import type { CompanySettings, Language, ShopMembership } from '../types/models';
 import { validateAndLookupGstin } from '../engine/erpEngines';
-import { INDIAN_STATES } from '../i18n/translations';
+import { formatFinancialYear, INDIAN_STATES, tr, translateStateName } from '../i18n/translations';
 
 export interface OwnerCompanySetupPayload {
   shopName: string;
@@ -14,6 +14,7 @@ export interface OwnerCompanySetupPayload {
 }
 
 interface CompanySetupModalProps {
+  lang?: Language;
   settings: CompanySettings;
   isSupabaseConfigured: boolean;
   onCreateOwnerShop: (payload: OwnerCompanySetupPayload) => Promise<ShopMembership>;
@@ -23,14 +24,8 @@ interface CompanySetupModalProps {
 
 const FINANCIAL_YEARS = ['FY 2025-26', 'FY 2026-27', 'FY 2027-28'];
 
-/**
- * Onboarding State 3: OWNER_COMPANY_SETUP
- * Triggered ONLY when the user explicitly clicks "Create My Shop (Owner)".
- * Submitting "Start Clean Ledger" or "Skip" creates the `shops` row & `OWNER`
- * `shop_members` row in Supabase (or local Dexie.js offline), initializes Dexie.js
- * with the shop name, FY, and opening cash, and transitions directly to READY.
- */
 export const CompanySetupModal: React.FC<CompanySetupModalProps> = ({
+  lang = 'en',
   settings,
   isSupabaseConfigured,
   onCreateOwnerShop,
@@ -86,7 +81,9 @@ export const CompanySetupModal: React.FC<CompanySetupModalProps> = ({
       });
       onComplete(membership);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to create shop.');
+      setErrorMsg(
+        err instanceof Error ? err.message : tr(lang, 'Unable to create shop.', 'दुकान बनाई नहीं जा सकी।')
+      );
     } finally {
       setSaving(false);
     }
@@ -118,23 +115,33 @@ export const CompanySetupModal: React.FC<CompanySetupModalProps> = ({
           <div className="flex items-center gap-2">
             <Building2 className="w-4 h-4 text-amber-400" />
             <h1 id="company-setup-title" className="text-sm font-bold tracking-tight">
-              Company Setup — Create My Shop (Owner)
+              {tr(lang, 'Company Setup — Create My Shop (Owner)', 'फर्म सेटअप — नई दुकान बनाएँ (मालिक)')}
             </h1>
           </div>
           <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-amber-300">
-            {isSupabaseConfigured ? 'Owner · Sync' : 'Owner · Offline'}
+            {isSupabaseConfigured
+              ? tr(lang, 'Owner · Sync', 'मालिक · सिंक')
+              : tr(lang, 'Owner · Offline', 'मालिक · ऑफ़लाइन')}
           </span>
         </div>
 
         {/* Compact Form Body */}
         <div className="p-4 space-y-3 text-xs">
           <p className="text-slate-600 leading-relaxed">
-            Your books start at <strong className="font-mono text-slate-900">₹0.00</strong> with pre-configured GST/RCM tax slabs and standard system account heads. Enter your business details below.
+            {lang === 'hi' ? (
+              <>
+                आपकी बही <strong className="font-mono text-slate-900">₹0.00</strong> से स्वच्छ शुरू होती है और सभी जीएसटी दरें व मानक खाते पहले से तैयार हैं। नीचे अपने व्यवसाय का विवरण दर्ज करें।
+              </>
+            ) : (
+              <>
+                Your books start at <strong className="font-mono text-slate-900">₹0.00</strong> with pre-configured GST/RCM tax slabs and standard system account heads. Enter your business details below.
+              </>
+            )}
           </p>
 
           <div>
             <label htmlFor="setup-shop-name" className="block text-[11px] font-semibold text-slate-700 mb-1">
-              Shop / Firm Name <span className="text-[#B91C1C]">*</span>
+              {tr(lang, 'Shop / Firm Name', 'दुकान / फर्म का नाम')} <span className="text-[#B91C1C]">*</span>
             </label>
             <input
               id="setup-shop-name"
@@ -143,7 +150,7 @@ export const CompanySetupModal: React.FC<CompanySetupModalProps> = ({
               autoFocus
               value={shopName}
               onChange={(e) => setShopName(e.target.value)}
-              placeholder="e.g. Sharma Trading Co."
+              placeholder={tr(lang, 'e.g. Sharma Trading Co.', 'जैसे: शर्मा ट्रेडिंग कंपनी')}
               className="w-full h-[34px] px-2.5 text-xs bg-white border border-[#CBD5E1] rounded"
             />
           </div>
@@ -151,7 +158,8 @@ export const CompanySetupModal: React.FC<CompanySetupModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>
               <label htmlFor="setup-gstin" className="block text-[11px] font-semibold text-slate-700 mb-1">
-                GSTIN <span className="text-slate-400 font-normal">(Optional)</span>
+                {tr(lang, 'GSTIN', 'जीएसटीआईएन')}{' '}
+                <span className="text-slate-400 font-normal">{tr(lang, '(Optional)', '(वैकल्पिक)')}</span>
               </label>
               <input
                 id="setup-gstin"
@@ -159,7 +167,7 @@ export const CompanySetupModal: React.FC<CompanySetupModalProps> = ({
                 maxLength={15}
                 value={gstin}
                 onChange={(e) => handleGstinChange(e.target.value)}
-                placeholder="15-digit GSTIN"
+                placeholder={tr(lang, '15-digit GSTIN', '15-अंकीय जीएसटीआईएन')}
                 className="w-full h-[34px] px-2.5 text-xs font-mono uppercase bg-white border border-[#CBD5E1] rounded"
               />
               {gstinCheck && (
@@ -173,12 +181,14 @@ export const CompanySetupModal: React.FC<CompanySetupModalProps> = ({
                   {gstinCheck.valid && gstinCheck.checksumOk ? (
                     <>
                       <CheckCircle2 className="w-3 h-3 shrink-0" />
-                      <span>Valid · {gstinCheck.stateName}</span>
+                      <span>
+                        {tr(lang, 'Valid', 'मान्य')} · {translateStateName(lang, gstinCheck.stateName)}
+                      </span>
                     </>
                   ) : (
                     <>
                       <AlertCircle className="w-3 h-3 shrink-0" />
-                      <span>{gstinCheck.error}</span>
+                      <span>{tr(lang, gstinCheck.error || 'Invalid GSTIN', 'अमान्य जीएसटीआईएन')}</span>
                     </>
                   )}
                 </div>
@@ -187,7 +197,7 @@ export const CompanySetupModal: React.FC<CompanySetupModalProps> = ({
 
             <div>
               <label htmlFor="setup-state" className="block text-[11px] font-semibold text-slate-700 mb-1">
-                State (Place of Supply)
+                {tr(lang, 'State (Place of Supply)', 'राज्य (आपूर्ति स्थान)')}
               </label>
               <select
                 id="setup-state"
@@ -197,7 +207,7 @@ export const CompanySetupModal: React.FC<CompanySetupModalProps> = ({
               >
                 {INDIAN_STATES.map((st) => (
                   <option key={st.code} value={st.code}>
-                    {st.code} — {st.name}
+                    {st.code} — {lang === 'hi' ? st.nameHi : st.name}
                   </option>
                 ))}
               </select>
@@ -207,7 +217,7 @@ export const CompanySetupModal: React.FC<CompanySetupModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>
               <label htmlFor="setup-fy" className="block text-[11px] font-semibold text-slate-700 mb-1">
-                Financial Year
+                {tr(lang, 'Financial Year', 'वित्तीय वर्ष')}
               </label>
               <select
                 id="setup-fy"
@@ -217,7 +227,7 @@ export const CompanySetupModal: React.FC<CompanySetupModalProps> = ({
               >
                 {FINANCIAL_YEARS.map((fy) => (
                   <option key={fy} value={fy}>
-                    {fy}
+                    {formatFinancialYear(lang, fy)}
                   </option>
                 ))}
               </select>
@@ -225,7 +235,7 @@ export const CompanySetupModal: React.FC<CompanySetupModalProps> = ({
 
             <div>
               <label htmlFor="setup-opening-cash" className="block text-[11px] font-semibold text-slate-700 mb-1">
-                Opening Cash Balance (₹)
+                {tr(lang, 'Opening Cash Balance (₹)', 'प्रारंभिक रोकड़ शेष (₹)')}
               </label>
               <input
                 id="setup-opening-cash"
@@ -258,7 +268,7 @@ export const CompanySetupModal: React.FC<CompanySetupModalProps> = ({
                 className="h-[32px] px-2.5 rounded border border-[#CBD5E1] bg-white hover:bg-slate-100 text-slate-700 text-xs font-medium inline-flex items-center gap-1"
               >
                 <ArrowLeft className="w-3 h-3" />
-                <span>Back</span>
+                <span>{tr(lang, 'Back', 'वापस')}</span>
               </button>
             )}
             <button
@@ -267,7 +277,7 @@ export const CompanySetupModal: React.FC<CompanySetupModalProps> = ({
               onClick={handleSkip}
               className="h-[32px] px-2.5 rounded border border-[#CBD5E1] bg-white hover:bg-slate-100 text-slate-700 text-xs font-medium"
             >
-              Skip
+              {tr(lang, 'Skip', 'छोड़ें')}
             </button>
           </div>
           <button
@@ -275,7 +285,9 @@ export const CompanySetupModal: React.FC<CompanySetupModalProps> = ({
             disabled={saving}
             className="h-[32px] px-4 rounded bg-[#0F172A] hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-semibold"
           >
-            {saving ? 'Creating Shop...' : 'Start Clean Ledger'}
+            {saving
+              ? tr(lang, 'Creating Shop...', 'दुकान बन रही है...')
+              : tr(lang, 'Start Clean Ledger', 'स्वच्छ बही शुरू करें')}
           </button>
         </div>
       </form>

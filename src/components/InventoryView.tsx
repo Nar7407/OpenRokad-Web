@@ -17,6 +17,7 @@ import {
 import type {
   BomComponent,
   BomRecipe,
+  FootwearGroup,
   Godown,
   InventoryItem,
   Language,
@@ -27,6 +28,14 @@ import type {
 } from '../types/models';
 import { computeStockValuation } from '../engine/accounting';
 import {
+  FOOTWEAR_ALL_SIZES,
+  FOOTWEAR_SIZE_PRESETS,
+  getSortedSizesForItem,
+  isFootwearItem,
+  sumSizeStock,
+  translateFootwearGroup,
+} from '../engine/footwearEngine';
+import {
   bulkSaveItems,
   executeBomProduction,
   executeStockTransfer,
@@ -36,7 +45,14 @@ import {
   saveGodown,
   saveItem,
 } from '../db/database';
-import { formatINR, todayISO } from '../i18n/translations';
+import {
+  formatINR,
+  t,
+  todayISO,
+  tr,
+  translateFirmName,
+  translateUnit,
+} from '../i18n/translations';
 import { BarcodeStickerModal } from './BarcodeStickerModal';
 
 interface InventoryViewProps {
@@ -108,6 +124,24 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   const [slabLowGst, setSlabLowGst] = useState('5');
   const [slabHighGst, setSlabHighGst] = useState('12');
 
+  // Optional Footwear Size Matrix fields (additive)
+  const [footwearMode, setFootwearMode] = useState(false);
+  const [fwBrand, setFwBrand] = useState('');
+  const [fwArticleNo, setFwArticleNo] = useState('');
+  const [fwColor, setFwColor] = useState('');
+  const [fwGroup, setFwGroup] = useState<FootwearGroup>('Gents');
+  const [fwPairsPerCarton, setFwPairsPerCarton] = useState('12');
+  const [fwGstSlab, setFwGstSlab] = useState(false);
+  const [fwShowAllSizes, setFwShowAllSizes] = useState(false);
+  const [fwVisibleSizes, setFwVisibleSizes] = useState<string[]>(['6', '7', '8', '9', '10']);
+  const [fwSizeInputs, setFwSizeInputs] = useState<Record<string, string>>({
+    '6': '0',
+    '7': '0',
+    '8': '0',
+    '9': '0',
+    '10': '0',
+  });
+
   // Transfer fields
   const [trItemId, setTrItemId] = useState(activeItems[0]?.id ?? '');
   const [trFromGodown, setTrFromGodown] = useState(activeGodowns[0]?.id ?? '');
@@ -139,6 +173,37 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     [valuation]
   );
 
+  const displayGodownName = (g: Godown) => {
+    if (lang === 'hi') {
+      if (g.nameHi && !/^[A-Za-z0-9\s\-_]+$/.test(g.nameHi)) return g.nameHi;
+      if (g.name.toLowerCase() === 'main shop' || g.name.toLowerCase() === 'main godown') {
+        return 'मुख्य दुकान';
+      }
+      return g.nameHi || g.name;
+    }
+    return g.name;
+  };
+
+  const displayAccountHead = (head?: string) => {
+    if (!head) return tr(lang, 'Goods A/c', 'व्यापार माल खाता');
+    if (lang === 'en') return head;
+    const h = head.toLowerCase();
+    if (h === 'trading goods a/c' || h === 'goods a/c') return 'व्यापार माल खाता';
+    if (h === 'fixed assets a/c') return 'स्थायी संपत्ति खाता';
+    if (h === 'service income a/c') return 'सेवा आय खाता';
+    return head;
+  };
+
+  const displayGroup = (grp?: string) => {
+    if (!grp) return tr(lang, 'General', 'सामान्य');
+    const lower = grp.toLowerCase();
+    if (lang === 'hi') {
+      if (lower === 'general') return 'सामान्य';
+      if (lower === 'footwear') return 'फुटवियर';
+    }
+    return grp;
+  };
+
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
     return activeItems.filter((it) => {
@@ -150,7 +215,10 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         it.barcode.toLowerCase().includes(q) ||
         it.hsnCode.toLowerCase().includes(q) ||
         (it.itemGroup ?? '').toLowerCase().includes(q) ||
-        (it.accountHead ?? '').toLowerCase().includes(q)
+        (it.accountHead ?? '').toLowerCase().includes(q) ||
+        (it.brand ?? '').toLowerCase().includes(q) ||
+        (it.articleNo ?? '').toLowerCase().includes(q) ||
+        (it.color ?? '').toLowerCase().includes(q)
       );
     });
   }, [activeItems, search, hideDeadStock]);
@@ -164,7 +232,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
   async function handleBulkUpdateGstHsn() {
     const targets = activeItems.filter((i) => selectedIds.includes(i.id));
     if (targets.length === 0) {
-      setStatusMsg('Select one or more items in Bulk Editor first.');
+      setStatusMsg(
+        tr(lang, 'Select one or more items in Bulk Editor first.', 'पहले थोक संपादक में एक या अधिक आइटम चुनें।')
+      );
       return;
     }
     const updated = targets.map((it) => ({
@@ -173,7 +243,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       hsnCode: bulkHsn.trim() ? bulkHsn.trim() : it.hsnCode,
     }));
     await bulkSaveItems(updated);
-    setStatusMsg(`Bulk-updated GST/HSN on ${updated.length} items.`);
+    setStatusMsg(
+      tr(
+        lang,
+        `Bulk-updated GST/HSN on ${updated.length} items.`,
+        `${updated.length} आइटमों पर जीएसटी/एचएसएन एक साथ अपडेट किए गए।`
+      )
+    );
   }
 
   async function handleBulkRateIncrease() {
@@ -187,7 +263,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       retailRate: Math.round(it.retailRate * mult * 100) / 100,
     }));
     await bulkSaveItems(updated);
-    setStatusMsg(`Adjusted Wholesale & Retail rates by ${pct > 0 ? '+' : ''}${pct}% for ${updated.length} items.`);
+    setStatusMsg(
+      tr(
+        lang,
+        `Adjusted Wholesale & Retail rates by ${pct > 0 ? '+' : ''}${pct}% for ${updated.length} items.`,
+        `${updated.length} आइटमों के थोक व खुदरा भाव ${pct > 0 ? '+' : ''}${pct}% समायोजित किए गए।`
+      )
+    );
   }
 
   async function handleBulkDeleteUnused() {
@@ -196,37 +278,105 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       return qty === 0 && selectedIds.includes(it.id);
     });
     if (unused.length === 0) {
-      setStatusMsg('Only selected zero-stock unused items are eligible for safe bulk delete.');
+      setStatusMsg(
+        tr(
+          lang,
+          'Only selected zero-stock unused items are eligible for safe bulk delete.',
+          'केवल चुने गए शून्य-स्टॉक अप्रयुक्त आइटम ही सुरक्षित रूप से हटाए जा सकते हैं।'
+        )
+      );
       return;
     }
     await bulkSaveItems(unused.map((it) => ({ ...it, is_deleted: true })));
     setSelectedIds([]);
-    setStatusMsg(`Deleted ${unused.length} unused zero-stock items.`);
+    setStatusMsg(
+      tr(
+        lang,
+        `Deleted ${unused.length} unused zero-stock items.`,
+        `${unused.length} अप्रयुक्त शून्य-स्टॉक आइटम हटाए गए।`
+      )
+    );
   }
 
   async function handleToggleUnseasonable(item: InventoryItem) {
     await saveItem({ ...item, isHiddenUnseasonable: !item.isHiddenUnseasonable });
   }
 
+  const computedFootwearSizeStock = useMemo(() => {
+    const map: Record<string, number> = {};
+    const keys = fwShowAllSizes ? [...FOOTWEAR_ALL_SIZES] : fwVisibleSizes;
+    for (const sz of keys) {
+      const val = Number(fwSizeInputs[sz]);
+      map[sz] = Number.isFinite(val) && val > 0 ? val : 0;
+    }
+    return map;
+  }, [fwShowAllSizes, fwVisibleSizes, fwSizeInputs]);
+
+  const computedFootwearTotalPairs = useMemo(
+    () => sumSizeStock(computedFootwearSizeStock),
+    [computedFootwearSizeStock]
+  );
+
+  function handleToggleFootwearMode(checked: boolean) {
+    setFootwearMode(checked);
+    if (checked) {
+      if (primaryUnit.toUpperCase() === 'PCS' && secondaryUnit.toUpperCase() === 'PCS') {
+        setPrimaryUnit('CTN');
+        setSecondaryUnit('PAIR');
+        setConversionFactor(fwPairsPerCarton || '12');
+      }
+      if (!hsnCode.trim()) setHsnCode('6402');
+      if (itemGroup === 'General') setItemGroup('Footwear');
+      setFwGstSlab(true);
+      setGstPercent('5');
+    } else {
+      setFwGstSlab(false);
+    }
+  }
+
+  function applyFootwearPreset(presetId: '6x10' | '4x8' | '1x5' | '7x11') {
+    const preset = FOOTWEAR_SIZE_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    setFwGroup(preset.group);
+    setFwShowAllSizes(false);
+    setFwVisibleSizes(preset.sizes);
+    setFwSizeInputs((prev) => {
+      const next: Record<string, string> = {};
+      for (const sz of preset.sizes) {
+        next[sz] = prev[sz] ?? '0';
+      }
+      return next;
+    });
+  }
+
   async function handleSaveNewItem(e: React.FormEvent) {
     e.preventDefault();
     if (!name.trim()) return;
-    const qty = isServiceItem ? 0 : Number(openingQty) || 0;
+    const sizeStockPayload =
+      footwearMode && !isServiceItem ? computedFootwearSizeStock : undefined;
+    const qty = isServiceItem
+      ? 0
+      : footwearMode
+        ? computedFootwearTotalPairs
+        : Number(openingQty) || 0;
     const retailNum = Number(retailRate) || Number(wholesaleRate) || 0;
     const mrpNum = Number(mrp) || Math.round(retailNum * 1.1 * 100) / 100;
     const thresholdNum = Math.max(1, Number(slabThreshold) || 1000);
-    const taxSlabs: TaxSlab[] | undefined = enableTaxSlabs
-      ? [
-          { minRate: 0, maxRate: thresholdNum, gstPercent: Number(slabLowGst) || 5 },
-          { minRate: thresholdNum + 0.01, maxRate: 99999999, gstPercent: Number(slabHighGst) || 12 },
-        ]
-      : undefined;
+    const taxSlabs: TaxSlab[] | undefined =
+      enableTaxSlabs && !fwGstSlab
+        ? [
+            { minRate: 0, maxRate: thresholdNum, gstPercent: Number(slabLowGst) || 5 },
+            { minRate: thresholdNum + 0.01, maxRate: 99999999, gstPercent: Number(slabHighGst) || 12 },
+          ]
+        : undefined;
+    const cleanArticle = fwArticleNo.trim();
+    const pairsPerCartonNum = Math.max(1, Number(fwPairsPerCarton) || 12);
     await saveItem({
       id: generateId('itm'),
       name: name.trim(),
       nameHi: nameHi.trim() || name.trim(),
-      barcode: barcode.trim() || `890${Date.now().toString().slice(-8)}`,
-      hsnCode: hsnCode.trim() || (isServiceItem ? '9983' : '1006'),
+      barcode: barcode.trim() || cleanArticle || `890${Date.now().toString().slice(-8)}`,
+      hsnCode: hsnCode.trim() || (isServiceItem ? '9983' : footwearMode ? '6402' : '1006'),
       category: itemGroup,
       itemGroup,
       itemSubGroup: 'Standard',
@@ -234,7 +384,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       isHiddenUnseasonable: false,
       primaryUnit: (isServiceItem ? 'SRV' : primaryUnit).toUpperCase(),
       secondaryUnit: (isServiceItem ? 'SRV' : secondaryUnit).toUpperCase(),
-      conversionFactor: Math.max(1, Number(conversionFactor) || 1),
+      conversionFactor: Math.max(1, Number(conversionFactor) || (footwearMode ? pairsPerCartonNum : 1)),
       mrp: mrpNum,
       wholesaleRate: Number(wholesaleRate) || 0,
       semiWholesaleRate: Number(semiWholesaleRate) || Number(wholesaleRate) || 0,
@@ -247,11 +397,22 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       trackSerials,
       isServiceItem,
       isFixedAsset,
-      reorderLevel: isServiceItem || isFixedAsset ? 0 : 20,
+      reorderLevel: isServiceItem || isFixedAsset ? 0 : footwearMode ? 5 : 20,
       openingStock: qty,
       godownStock: { [defaultGodownId]: qty },
       batches: [],
       variants: [],
+      ...(footwearMode
+        ? {
+            brand: fwBrand.trim() || undefined,
+            articleNo: cleanArticle || undefined,
+            color: fwColor.trim() || undefined,
+            footwearGroup: fwGroup,
+            sizeStock: sizeStockPayload,
+            pairsPerCarton: pairsPerCartonNum,
+            footwearGstSlab: fwGstSlab,
+          }
+        : {}),
       updated_at: Date.now(),
     });
     setShowItemModal(false);
@@ -263,7 +424,22 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setIsServiceItem(false);
     setIsFixedAsset(false);
     setEnableTaxSlabs(false);
-    setStatusMsg(`Created item "${name.trim()}".`);
+    setFootwearMode(false);
+    setFwBrand('');
+    setFwArticleNo('');
+    setFwColor('');
+    setFwGroup('Gents');
+    setFwPairsPerCarton('12');
+    setFwGstSlab(false);
+    setFwShowAllSizes(false);
+    setFwVisibleSizes(['6', '7', '8', '9', '10']);
+    setFwSizeInputs({ '6': '0', '7': '0', '8': '0', '9': '0', '10': '0' });
+    setPrimaryUnit('PCS');
+    setSecondaryUnit('PCS');
+    setConversionFactor('1');
+    setItemGroup('General');
+    setHsnCode('');
+    setStatusMsg(tr(lang, `Created item "${name.trim()}".`, `आइटम "${name.trim()}" सफलतापूर्वक जोड़ा गया।`));
   }
 
   async function handleSaveNewBom(e: React.FormEvent) {
@@ -282,7 +458,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       }
     }
     if (!bomName.trim() || !finItem || materials.length === 0) {
-      setStatusMsg('Enter recipe name, finished item, and at least one raw material.');
+      setStatusMsg(
+        tr(
+          lang,
+          'Enter recipe name, finished item, and at least one raw material.',
+          'उत्पादन सूत्र का नाम, तैयार माल और कम से कम एक कच्चा माल चुनें।'
+        )
+      );
       return;
     }
     await saveBomRecipe({
@@ -297,7 +479,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
     setShowBomModal(false);
     setBomName('');
     setBomRawList([]);
-    setStatusMsg(`Created BOM recipe "${bomName.trim()}".`);
+    setStatusMsg(tr(lang, `Created BOM recipe "${bomName.trim()}".`, `उत्पादन सूत्र "${bomName.trim()}" सहेजा गया।`));
   }
 
   return (
@@ -305,27 +487,37 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
       {/* Dense Valuation Header */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
         <div className="bg-white border border-[#CBD5E1] rounded px-3 py-2">
-          <div className="text-[11px] text-slate-500">Total Stock Value (FIFO)</div>
+          <div className="text-[11px] text-slate-500">
+            {tr(lang, 'Total Stock Value (FIFO)', 'कुल स्टॉक मूल्य (क्रमबद्ध)')}
+          </div>
           <div className="text-base font-bold font-mono tabular-nums text-slate-900">
             {formatINR(valuation.totalFifoValue)}
           </div>
         </div>
         <div className="bg-white border border-[#CBD5E1] rounded px-3 py-2">
-          <div className="text-[11px] text-slate-500">Net Purchase Value</div>
+          <div className="text-[11px] text-slate-500">
+            {tr(lang, 'Net Purchase Value', 'शुद्ध खरीद मूल्य')}
+          </div>
           <div className="text-base font-bold font-mono tabular-nums text-slate-900">
             {formatINR(valuation.totalNetPurchaseValue)}
           </div>
         </div>
         <div className="bg-white border border-[#CBD5E1] rounded px-3 py-2">
-          <div className="text-[11px] text-slate-500">Active SKUs / Godowns</div>
+          <div className="text-[11px] text-slate-500">
+            {tr(lang, 'Active Items / Godowns', 'सक्रिय आइटम / गोदाम')}
+          </div>
           <div className="text-base font-bold font-mono tabular-nums text-slate-900">
-            {activeItems.length} Items · {activeGodowns.length} Godowns
+            {activeItems.length} {tr(lang, 'Items', 'आइटम')} · {activeGodowns.length}{' '}
+            {tr(lang, 'Godowns', 'गोदाम')}
           </div>
         </div>
         <div className="bg-white border border-[#CBD5E1] rounded px-3 py-2">
-          <div className="text-[11px] text-slate-500">Hidden Unseasonable / Dead</div>
+          <div className="text-[11px] text-slate-500">
+            {tr(lang, 'Hidden Unseasonable / Dead', 'छुपाया गया मौसमी / बंद स्टॉक')}
+          </div>
           <div className="text-base font-bold font-mono tabular-nums text-amber-700">
-            {activeItems.filter((i) => i.isHiddenUnseasonable).length} Hidden
+            {activeItems.filter((i) => i.isHiddenUnseasonable).length}{' '}
+            {tr(lang, 'Hidden', 'छुपाए गए')}
           </div>
         </div>
       </div>
@@ -336,9 +528,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           <div className="inline-flex border border-[#CBD5E1] rounded overflow-hidden bg-slate-100" role="tablist">
             {(
               [
-                ['stock', 'Stock Register', true],
-                ['bulk_editor', 'Bulk Multi-Edit', canManageStock],
-                ['bom_production', 'Auto Production (BOM)', canManageStock],
+                ['stock', tr(lang, 'Stock Register', 'स्टॉक रजिस्टर'), true],
+                ['bulk_editor', tr(lang, 'Bulk Multi-Edit', 'थोक संपादन'), canManageStock],
+                ['bom_production', tr(lang, 'Auto Production (BOM)', 'स्वचालित उत्पादन'), canManageStock],
               ] as const
             ).map(([k, lbl, allowed]) => (
               <button
@@ -349,7 +541,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 disabled={!allowed}
                 onClick={() => {
                   if (!allowed) {
-                    setStatusMsg('Rate editing and BOM production are restricted for your role.');
+                    setStatusMsg(
+                      tr(
+                        lang,
+                        'Rate editing and production are restricted for your role.',
+                        'आपकी भूमिका के लिए भाव संपादन और उत्पादन प्रतिबंधित है।'
+                      )
+                    );
                     return;
                   }
                   setSubTab(k);
@@ -374,7 +572,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 <input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Item, HSN, group..."
+                  placeholder={tr(lang, 'Item, HSN, group...', 'आइटम, एचएसएन, समूह...')}
                   className="w-full h-[30px] pl-8 pr-2 text-xs bg-white border border-[#CBD5E1] rounded"
                 />
               </div>
@@ -383,9 +581,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 onChange={(e) => setSelectedGodownFilter(e.target.value)}
                 className="h-[30px] px-2 text-xs bg-white border border-[#CBD5E1] rounded"
               >
-                <option value="all">All Godowns</option>
+                <option value="all">{tr(lang, 'All Godowns', 'सभी गोदाम')}</option>
                 {activeGodowns.map((g) => (
-                  <option key={g.id} value={g.id}>{g.name}</option>
+                  <option key={g.id} value={g.id}>
+                    {displayGodownName(g)}
+                  </option>
                 ))}
               </select>
               <label className="inline-flex items-center gap-1 text-xs text-slate-700 cursor-pointer">
@@ -394,7 +594,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   checked={hideDeadStock}
                   onChange={(e) => setHideDeadStock(e.target.checked)}
                 />
-                Hide Unseasonable
+                {tr(lang, 'Hide Unseasonable', 'अमौसमी छुपाएँ')}
               </label>
             </>
           )}
@@ -403,7 +603,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         <div className="flex flex-wrap items-center gap-1.5">
           {!canManageStock ? (
             <span className="h-[30px] inline-flex items-center px-2.5 text-[11px] font-semibold text-amber-900 bg-amber-50 border border-amber-300 rounded">
-              Stock Check Only (Purchase Rates Locked)
+              {tr(lang, 'Stock Check Only (Purchase Rates Locked)', 'केवल स्टॉक जांच (खरीद दर लॉक)')}
             </span>
           ) : (
             <>
@@ -413,7 +613,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 className="h-[30px] inline-flex items-center gap-1 px-2 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-300 rounded hover:bg-amber-100"
               >
                 <Barcode className="w-3.5 h-3.5" />
-                Barcode Stickers
+                {tr(lang, 'Barcode Stickers', 'बारकोड स्टीकर')}
               </button>
               <button
                 type="button"
@@ -421,7 +621,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 className="h-[30px] inline-flex items-center gap-1 px-2 text-xs font-medium text-slate-700 bg-white border border-[#CBD5E1] rounded hover:bg-slate-50"
               >
                 <Warehouse className="w-3.5 h-3.5" />
-                Godown
+                {tr(lang, 'Godown', 'गोदाम')}
               </button>
               <button
                 type="button"
@@ -434,7 +634,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 className="h-[30px] inline-flex items-center gap-1 px-2 text-xs font-medium text-slate-700 bg-white border border-[#CBD5E1] rounded hover:bg-slate-50"
               >
                 <ArrowLeftRight className="w-3.5 h-3.5" />
-                Transfer
+                {tr(lang, 'Transfer', 'स्थानांतरण')}
               </button>
               <button
                 type="button"
@@ -446,7 +646,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 className="h-[30px] inline-flex items-center gap-1 px-2 text-xs font-medium text-slate-700 bg-white border border-[#CBD5E1] rounded hover:bg-slate-50"
               >
                 <GitMerge className="w-3.5 h-3.5" />
-                Merge
+                {tr(lang, 'Merge', 'मिलाएँ')}
               </button>
               <button
                 type="button"
@@ -454,7 +654,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 className="h-[30px] inline-flex items-center gap-1 px-3 text-xs font-semibold text-white bg-[#0F172A] rounded hover:bg-slate-800"
               >
                 <Plus className="w-3.5 h-3.5" />
-                New Item
+                {tr(lang, 'New Item', 'नया माल')}
               </button>
             </>
           )}
@@ -474,14 +674,30 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             <table className="w-full text-left border-collapse text-xs min-w-[960px]">
               <thead>
                 <tr className="bg-[#0F172A] text-slate-100 h-[34px] text-[11px] font-semibold">
-                  <th className="px-3 border-r border-slate-700">Item Name / Barcode / HSN</th>
-                  <th className="px-2 border-r border-slate-700">Group · Account Head</th>
-                  <th className="px-2 border-r border-slate-700">Units</th>
-                  <th className="px-2 text-right border-r border-slate-700">Whsl / Semi / Retail</th>
-                  <th className="px-2 text-right border-r border-slate-700">GST %</th>
-                  <th className="px-2 text-right border-r border-slate-700">Stock Qty</th>
-                  <th className="px-2 text-right border-r border-slate-700">FIFO Value</th>
-                  <th className="px-2 text-center">Seasonality</th>
+                  <th className="px-3 border-r border-slate-700">
+                    {tr(lang, 'Item Name / Barcode / HSN', 'आइटम का नाम / बारकोड / एचएसएन')}
+                  </th>
+                  <th className="px-2 border-r border-slate-700">
+                    {tr(lang, 'Group · Account Head', 'समूह · खाता शीर्ष')}
+                  </th>
+                  <th className="px-2 border-r border-slate-700">
+                    {tr(lang, 'Units', 'इकाइयाँ')}
+                  </th>
+                  <th className="px-2 text-right border-r border-slate-700">
+                    {tr(lang, 'Whsl / Semi / Retail', 'थोक / अर्ध-थोक / खुदरा')}
+                  </th>
+                  <th className="px-2 text-right border-r border-slate-700">
+                    {tr(lang, 'GST %', 'जीएसटी %')}
+                  </th>
+                  <th className="px-2 text-right border-r border-slate-700">
+                    {tr(lang, 'Stock Qty', 'स्टॉक मात्रा')}
+                  </th>
+                  <th className="px-2 text-right border-r border-slate-700">
+                    {tr(lang, 'FIFO Value', 'स्टॉक मूल्य')}
+                  </th>
+                  <th className="px-2 text-center">
+                    {tr(lang, 'Seasonality', 'स्थिति / लेबल')}
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
@@ -491,42 +707,79 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       ? Object.values(it.godownStock).reduce((s, q) => s + q, 0)
                       : it.godownStock[selectedGodownFilter] ?? 0;
                   const val = valMap.get(it.id);
+                  const priUnit = translateUnit(lang, it.primaryUnit);
+                  const secUnit = translateUnit(lang, it.secondaryUnit);
                   return (
                     <tr
                       key={it.id}
                       className={`h-[36px] hover:bg-amber-50/30 ${it.isHiddenUnseasonable ? 'opacity-55 bg-slate-50' : ''}`}
                     >
-                      <td className="px-3 border-r border-slate-200">
+                      <td className="px-3 py-1.5 border-r border-slate-200">
                         <div className="font-semibold text-slate-900 flex flex-wrap items-center gap-1">
                           <span>{lang === 'hi' ? it.nameHi : it.name}</span>
+                          {it.articleNo && (
+                            <span className="px-1.5 py-0.2 bg-sky-50 border border-sky-200 text-sky-900 rounded text-[10px] font-mono font-bold">
+                              {it.articleNo}
+                            </span>
+                          )}
                           {it.trackSerials && (
                             <span className="px-1 py-0.2 bg-amber-50 border border-amber-300 text-amber-900 rounded text-[9.5px] font-mono">
-                              IMEI/SN
+                              {tr(lang, 'IMEI/SN', 'सीरियल')}
                             </span>
                           )}
                           {it.isServiceItem && (
                             <span className="px-1 py-0.2 bg-slate-100 border border-slate-300 text-slate-700 rounded text-[9.5px] font-mono">
-                              SERVICE
+                              {tr(lang, 'SERVICE', 'सेवा')}
                             </span>
                           )}
                           {it.isFixedAsset && (
                             <span className="px-1 py-0.2 bg-indigo-50 border border-indigo-200 text-indigo-800 rounded text-[9.5px] font-mono">
-                              ASSET
+                              {tr(lang, 'ASSET', 'संपत्ति')}
                             </span>
                           )}
                         </div>
-                        <div className="text-[10.5px] font-mono text-slate-500">
-                          HSN {it.hsnCode} · {it.barcode}
+                        <div className="text-[10.5px] font-mono text-slate-500 flex flex-wrap items-center gap-x-1.5">
+                          <span>{tr(lang, 'HSN', 'एचएसएन')} {it.hsnCode} · {it.barcode}</span>
+                          {isFootwearItem(it) && (
+                            <span className="font-sans text-slate-700">
+                              {[
+                                it.brand,
+                                it.color,
+                                it.footwearGroup ? translateFootwearGroup(lang, it.footwearGroup) : '',
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </span>
+                          )}
                         </div>
+                        {it.sizeStock && Object.keys(it.sizeStock).length > 0 && (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {getSortedSizesForItem(it).map((sz) => {
+                              const szQty = it.sizeStock?.[sz] ?? 0;
+                              return (
+                                <span
+                                  key={sz}
+                                  className={`px-1 py-0.2 rounded border text-[9.5px] font-mono ${
+                                    szQty <= 0
+                                      ? 'bg-red-50 border-red-200 text-[#B91C1C]'
+                                      : 'bg-emerald-50 border-emerald-200 text-[#047857]'
+                                  }`}
+                                >
+                                  {sz}:<strong>{szQty}</strong>
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
                       </td>
                       <td className="px-2 border-r border-slate-200 text-slate-600">
-                        {it.itemGroup || it.category} ·{' '}
-                        <span className="font-medium text-slate-800">{it.accountHead || 'Goods A/c'}</span>
+                        {displayGroup(it.itemGroup || it.category)} ·{' '}
+                        <span className="font-medium text-slate-800">{displayAccountHead(it.accountHead)}</span>
                       </td>
                       <td className="px-2 font-mono text-[11px] border-r border-slate-200">
                         {it.isServiceItem
-                          ? 'Service (No Stock)'
-                          : `1 ${it.primaryUnit} = ${it.conversionFactor} ${it.secondaryUnit}`}
+                          ? tr(lang, 'Service (No Stock)', 'सेवा (बिना स्टॉक)')
+                          : `1 ${priUnit} = ${it.conversionFactor} ${secUnit}`}
                       </td>
                       <td className="px-2 text-right font-mono tabular-nums border-r border-slate-200">
                         {formatINR(it.wholesaleRate, false)} /{' '}
@@ -534,9 +787,13 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         {formatINR(it.retailRate, false)}
                       </td>
                       <td className="px-2 text-right font-mono tabular-nums border-r border-slate-200">
-                        {it.taxSlabs && it.taxSlabs.length > 0 ? (
-                          <span title="Rate-Slab GST active">
-                            Slab ({it.taxSlabs.map((s) => `${s.gstPercent}%`).join('/')})
+                        {it.footwearGstSlab ? (
+                          <span title={tr(lang, 'Footwear GST Slab: ≤₹1000 @ 5%, >₹1000 @ 18%', 'फुटवियर जीएसटी स्लैब: ≤₹1000 पर 5%, >₹1000 पर 18%')}>
+                            {tr(lang, 'Slab', 'स्लैब')} (5%/18%)
+                          </span>
+                        ) : it.taxSlabs && it.taxSlabs.length > 0 ? (
+                          <span title={tr(lang, 'Rate-Slab GST active', 'दर-स्लैब जीएसटी सक्रिय')}>
+                            {tr(lang, 'Slab', 'स्लैब')} ({it.taxSlabs.map((s) => `${s.gstPercent}%`).join('/')})
                           </span>
                         ) : (
                           <>
@@ -546,7 +803,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       </td>
                       <td className="px-2 text-right font-mono font-bold tabular-nums border-r border-slate-200">
                         <span className={qty < 0 ? 'text-[#B91C1C]' : qty <= it.reorderLevel ? 'text-amber-700' : 'text-slate-900'}>
-                          {qty} {it.secondaryUnit}
+                          {qty} {secUnit}
                         </span>
                         {qty < 0 && <AlertTriangle className="w-3 h-3 inline ml-1 text-[#B91C1C]" />}
                       </td>
@@ -557,26 +814,33 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         <button
                           type="button"
                           onClick={() => setBarcodeModalItem(it)}
-                          title="Print Code128 Barcode Stickers"
-                          aria-label={`Print barcode stickers for ${it.name}`}
+                          title={tr(lang, 'Print Barcode Stickers', 'बारकोड स्टीकर प्रिंट करें')}
+                          aria-label={tr(lang, `Print barcode stickers for ${it.name}`, `${it.nameHi} के लिए बारकोड स्टीकर प्रिंट करें`)}
                           className="h-[24px] inline-flex items-center gap-1 px-1.5 border border-amber-300 bg-amber-50 text-amber-900 rounded text-[10.5px] font-semibold hover:bg-amber-100"
                         >
                           <Barcode className="w-3 h-3" />
-                          Labels
+                          {tr(lang, 'Labels', 'लेबल')}
                         </button>
                         <button
                           type="button"
                           onClick={() => void handleToggleUnseasonable(it)}
-                          title="Hide/Unhide unseasonable stock from billing dropdown"
+                          title={tr(lang, 'Hide/Unhide unseasonable stock from billing dropdown', 'बिलिंग सूची से अमौसमी स्टॉक छुपाएँ या दिखाएँ')}
                           className="h-[24px] inline-flex items-center gap-1 px-1.5 border border-[#CBD5E1] rounded bg-white text-[10.5px]"
                         >
                           {it.isHiddenUnseasonable ? <EyeOff className="w-3 h-3 text-amber-700" /> : <Eye className="w-3 h-3 text-[#047857]" />}
-                          {it.isHiddenUnseasonable ? 'Hidden' : 'Active'}
+                          {it.isHiddenUnseasonable ? tr(lang, 'Hidden', 'छुपाया') : tr(lang, 'Active', 'सक्रिय')}
                         </button>
                       </td>
                     </tr>
                   );
                 })}
+                {filteredItems.length === 0 && (
+                  <tr>
+                    <td colSpan={8} className="px-3 py-6 text-center text-slate-500">
+                      {tr(lang, 'No items in stock register yet. Click "+ New Item" to add your first item.', 'स्टॉक रजिस्टर में अभी कोई आइटम नहीं है। पहला आइटम जोड़ने के लिए "+ नया माल" पर क्लिक करें।')}
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
@@ -590,19 +854,23 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               <Table2 className="w-4 h-4 text-slate-700" />
               <span className="font-bold text-slate-900">
-                Power Bulk Editor ({selectedIds.length} selected)
+                {tr(
+                  lang,
+                  `Power Bulk Editor (${selectedIds.length} selected)`,
+                  `थोक संपादक (${selectedIds.length} चयनित)`
+                )}
               </span>
               <input
                 type="number"
                 value={bulkGstRate}
                 onChange={(e) => setBulkGstRate(e.target.value)}
-                placeholder="GST%"
+                placeholder={tr(lang, 'GST%', 'जीएसटी%')}
                 className="w-16 h-[30px] px-1.5 font-mono border border-[#CBD5E1] rounded bg-white"
               />
               <input
                 value={bulkHsn}
                 onChange={(e) => setBulkHsn(e.target.value)}
-                placeholder="New HSN"
+                placeholder={tr(lang, 'New HSN', 'नया एचएसएन')}
                 className="w-24 h-[30px] px-1.5 font-mono border border-[#CBD5E1] rounded bg-white"
               />
               <button
@@ -610,7 +878,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 onClick={() => void handleBulkUpdateGstHsn()}
                 className="h-[30px] px-2.5 bg-[#0F172A] text-white font-semibold rounded"
               >
-                Bulk Apply GST/HSN
+                {tr(lang, 'Bulk Apply GST/HSN', 'जीएसटी/एचएसएन लागू करें')}
               </button>
               <span className="text-slate-300">|</span>
               <input
@@ -624,7 +892,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 onClick={() => void handleBulkRateIncrease()}
                 className="h-[30px] px-2.5 bg-amber-600 text-white font-semibold rounded"
               >
-                Adjust Rates %
+                {tr(lang, 'Adjust Rates %', 'भाव % बदलें')}
               </button>
             </div>
             <button
@@ -633,7 +901,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
               className="h-[30px] inline-flex items-center gap-1 px-2.5 bg-[#FEF2F2] text-[#B91C1C] border border-red-200 font-semibold rounded"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              Delete Unused Zero-Stock
+              {tr(lang, 'Delete Unused Zero-Stock', 'शून्य-स्टॉक आइटम हटाएँ')}
             </button>
           </div>
           <div className="overflow-x-auto">
@@ -643,19 +911,19 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   <th className="px-2 w-[36px] text-center">
                     <input
                       type="checkbox"
-                      aria-label="Select all items"
+                      aria-label={tr(lang, 'Select all items', 'सभी आइटम चुनें')}
                       checked={selectedIds.length === activeItems.length && activeItems.length > 0}
                       onChange={(e) =>
                         setSelectedIds(e.target.checked ? activeItems.map((i) => i.id) : [])
                       }
                     />
                   </th>
-                  <th className="px-2">Item Name</th>
-                  <th className="px-2 w-[90px]">HSN</th>
-                  <th className="px-2 w-[75px]">GST %</th>
-                  <th className="px-2 w-[105px]">Wholesale ₹</th>
-                  <th className="px-2 w-[105px]">Retail ₹</th>
-                  <th className="px-2 w-[130px]">Account Head</th>
+                  <th className="px-2">{tr(lang, 'Item Name', 'आइटम का नाम')}</th>
+                  <th className="px-2 w-[90px]">{tr(lang, 'HSN', 'एचएसएन')}</th>
+                  <th className="px-2 w-[75px]">{tr(lang, 'GST %', 'जीएसटी %')}</th>
+                  <th className="px-2 w-[105px]">{tr(lang, 'Wholesale ₹', 'थोक दर ₹')}</th>
+                  <th className="px-2 w-[105px]">{tr(lang, 'Retail ₹', 'खुदरा दर ₹')}</th>
+                  <th className="px-2 w-[130px]">{tr(lang, 'Account Head', 'खाता शीर्ष')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
@@ -668,7 +936,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         onChange={() => toggleSelect(it.id)}
                       />
                     </td>
-                    <td className="px-2 font-medium text-slate-900">{it.name}</td>
+                    <td className="px-2 font-medium text-slate-900">
+                      {lang === 'hi' ? it.nameHi : it.name}
+                    </td>
                     <td className="p-1">
                       <input
                         defaultValue={it.hsnCode}
@@ -708,7 +978,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     </td>
                     <td className="p-1">
                       <input
-                        defaultValue={it.accountHead || 'Goods A/c'}
+                        defaultValue={displayAccountHead(it.accountHead)}
                         onBlur={(e) => void saveItem({ ...it, accountHead: e.target.value })}
                         className="w-full h-[30px] px-1.5 border border-[#CBD5E1] rounded"
                       />
@@ -727,10 +997,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
             <div className="flex items-center gap-2 font-bold text-slate-900">
               <Factory className="w-4 h-4 text-amber-600" />
-              Auto Production / Bill of Materials (Raw Materials → Finished Goods &amp; By-Products)
+              {tr(
+                lang,
+                'Auto Production / Bill of Materials (Raw Materials → Finished Goods)',
+                'स्वचालित उत्पादन सूत्र (कच्चा माल → तैयार माल व सह-उत्पाद)'
+              )}
             </div>
             <div className="flex items-center gap-2">
-              <label className="text-slate-600">Batch Multiplier:</label>
+              <label className="text-slate-600">{tr(lang, 'Batch Multiplier:', 'बैच संख्या:')}</label>
               <input
                 type="number"
                 min="1"
@@ -749,7 +1023,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 className="h-[30px] inline-flex items-center gap-1 px-2.5 bg-[#0F172A] hover:bg-slate-800 text-white font-semibold rounded whitespace-nowrap"
               >
                 <Plus className="w-3.5 h-3.5" />
-                New BOM Recipe
+                {tr(lang, 'New BOM Recipe', 'नया उत्पादन सूत्र')}
               </button>
             </div>
           </div>
@@ -757,7 +1031,11 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
           <div className="space-y-2">
             {bomRecipes.filter((b) => !b.is_deleted).length === 0 ? (
               <div className="border border-dashed border-[#CBD5E1] rounded p-5 text-center text-slate-500">
-                No BOM recipes yet. Click <strong>+ New BOM Recipe</strong> to define bulk-to-retail repacking or manufacturing formulas.
+                {tr(
+                  lang,
+                  'No production recipes yet. Click "+ New BOM Recipe" to define bulk-to-retail repacking or manufacturing formulas.',
+                  'अभी कोई उत्पादन सूत्र नहीं है। थोक-से-खुदरा पैकिंग या निर्माण सूत्र बनाने के लिए "+ नया उत्पादन सूत्र" पर क्लिक करें।'
+                )}
               </div>
             ) : (
               bomRecipes.filter((b) => !b.is_deleted).map((bom) => (
@@ -765,13 +1043,14 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   <div className="space-y-1">
                     <div className="font-bold text-slate-900">{bom.name}</div>
                     <div className="text-slate-600">
-                      Consumes:{' '}
+                      {tr(lang, 'Consumes:', 'खपत:')}{' '}
                       {bom.rawMaterials
-                        .map((rm) => `${rm.qtyPerBatch * (Number(bomMultiplier) || 1)} ${rm.unit} ${rm.itemName}`)
+                        .map((rm) => `${rm.qtyPerBatch * (Number(bomMultiplier) || 1)} ${translateUnit(lang, rm.unit)} ${rm.itemName}`)
                         .join(' + ')}
                     </div>
                     <div className="font-semibold text-[#047857]">
-                      Produces: {bom.finishedQtyPerBatch * (Number(bomMultiplier) || 1)} units {bom.finishedItemName}
+                      {tr(lang, 'Produces:', 'उत्पादन:')} {bom.finishedQtyPerBatch * (Number(bomMultiplier) || 1)}{' '}
+                      {tr(lang, 'units', 'इकाई')} {bom.finishedItemName}
                     </div>
                   </div>
                   <button
@@ -783,13 +1062,19 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         mult,
                         defaultGodownId,
                         todayISO(),
-                        `Auto-BOM run (${mult}x batches)`
+                        tr(lang, `Auto-BOM run (${mult}x batches)`, `स्वचालित उत्पादन (${mult} बैच)`)
                       );
-                      setStatusMsg(`Executed BOM "${bom.name}" (${mult}x batches). Raw materials deducted & finished stock added.`);
+                      setStatusMsg(
+                        tr(
+                          lang,
+                          `Executed "${bom.name}" (${mult}x batches). Raw materials deducted & finished stock added.`,
+                          `"${bom.name}" (${mult} बैच) पूर्ण हुआ। कच्चा माल घटा और तैयार स्टॉक जुड़ गया।`
+                        )
+                      );
                     }}
                     className="h-[34px] px-3 bg-[#047857] hover:bg-emerald-800 text-white font-semibold rounded whitespace-nowrap"
                   >
-                    Run Production Batch
+                    {tr(lang, 'Run Production Batch', 'उत्पादन बैच चलाएँ')}
                   </button>
                 </div>
               ))
@@ -798,11 +1083,15 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
 
           {productionRuns.length > 0 && (
             <div className="border-t border-slate-200 pt-2">
-              <div className="font-semibold text-slate-700 mb-1">Completed Production Runs</div>
+              <div className="font-semibold text-slate-700 mb-1">
+                {tr(lang, 'Completed Production Runs', 'पूर्ण हुए उत्पादन बैच')}
+              </div>
               {productionRuns.slice(0, 5).map((run) => (
                 <div key={run.id} className="py-1 flex justify-between font-mono text-[11px] border-b border-slate-100">
                   <span className="font-sans">{run.bomName}</span>
-                  <span>+{run.finishedQtyProduced} Finished ({run.date})</span>
+                  <span>
+                    +{run.finishedQtyProduced} {tr(lang, 'Finished', 'तैयार')} ({run.date})
+                  </span>
                 </div>
               ))}
             </div>
@@ -810,60 +1099,243 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         </div>
       )}
 
-
-
       {/* Recent Transfers Log */}
       {subTab === 'stock' && transfers.length > 0 && (
         <div className="bg-white border border-[#CBD5E1] rounded p-2.5 text-xs">
-          <div className="font-bold text-slate-800 mb-1">Recent Godown Stock Transfers</div>
-          {transfers.slice(0, 4).map((tr) => (
-            <div key={tr.id} className="py-1 flex justify-between border-t border-slate-100">
-              <span>{tr.itemName} ({tr.notes || 'Transfer'})</span>
-              <span className="font-mono">{tr.qty} {tr.unitLabel} · {tr.date}</span>
+          <div className="font-bold text-slate-800 mb-1">
+            {tr(lang, 'Recent Godown Stock Transfers', 'हालिया गोदाम स्टॉक स्थानांतरण')}
+          </div>
+          {transfers.slice(0, 4).map((trItem) => (
+            <div key={trItem.id} className="py-1 flex justify-between border-t border-slate-100">
+              <span>
+                {trItem.itemName} ({trItem.notes || tr(lang, 'Transfer', 'स्थानांतरण')})
+              </span>
+              <span className="font-mono">
+                {trItem.qty} {translateUnit(lang, trItem.unitLabel)} · {trItem.date}
+              </span>
             </div>
           ))}
         </div>
       )}
 
-      {/* Modals: New Item, Godown Transfer, Merge Duplicate Items, Add Godown */}
+      {/* Modals: New Item, BOM Recipe, Godown Transfer, Merge Duplicate Items, Add Godown */}
       {showItemModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4" role="dialog" aria-modal="true">
-          <div className="bg-white border border-[#CBD5E1] rounded max-w-lg w-full overflow-hidden">
-            <div className="bg-[#0F172A] text-white px-4 py-2.5 flex items-center justify-between text-xs font-semibold">
-              <span>New Inventory Item</span>
-              <button type="button" onClick={() => setShowItemModal(false)}><X className="w-4 h-4" /></button>
+          <div className="bg-white border border-[#CBD5E1] rounded max-w-2xl w-full max-h-[92vh] flex flex-col overflow-hidden">
+            <div className="bg-[#0F172A] text-white px-4 py-2.5 flex items-center justify-between text-xs font-semibold shrink-0">
+              <span>{tr(lang, 'New Inventory Item', 'नया स्टॉक आइटम जोड़ें')}</span>
+              <button type="button" onClick={() => setShowItemModal(false)} aria-label={tr(lang, 'Close modal', 'विंडो बंद करें')}><X className="w-4 h-4" /></button>
             </div>
-            <form onSubmit={handleSaveNewItem} className="p-4 grid grid-cols-2 gap-2.5 text-xs">
-              <div><label className="block text-[11px] text-slate-600">Name (English)*</label><input aria-label="Item Name English" required value={name} onChange={(e) => setName(e.target.value)} className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded" /></div>
-              <div><label className="block text-[11px] text-slate-600">Name (हिन्दी)</label><input aria-label="Item Name Hindi" value={nameHi} onChange={(e) => setNameHi(e.target.value)} className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded" /></div>
-              <div><label className="block text-[11px] text-slate-600">Barcode (EAN / Code128)</label><input aria-label="Item Barcode" value={barcode} onChange={(e) => setBarcode(e.target.value)} placeholder="Auto-generated if blank" className="w-full h-[34px] px-2 font-mono border border-[#CBD5E1] rounded" /></div>
-              <div><label className="block text-[11px] text-slate-600">HSN Code</label><input aria-label="HSN Code" value={hsnCode} onChange={(e) => setHsnCode(e.target.value)} className="w-full h-[34px] px-2 font-mono border border-[#CBD5E1] rounded" /></div>
-              <div><label className="block text-[11px] text-slate-600">Broad Account Head</label><input value={accountHead} onChange={(e) => setAccountHead(e.target.value)} placeholder="e.g. Rice A/c" className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded" /></div>
-              <div><label className="block text-[11px] text-slate-600">Item Group</label><input value={itemGroup} onChange={(e) => setItemGroup(e.target.value)} className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded" /></div>
-              <div className="grid grid-cols-3 gap-1">
-                <div><label className="block text-[10px] text-slate-600">Pri Unit</label><input value={primaryUnit} onChange={(e) => setPrimaryUnit(e.target.value)} className="w-full h-[34px] px-1.5 border border-[#CBD5E1] rounded" /></div>
-                <div><label className="block text-[10px] text-slate-600">Sec Unit</label><input value={secondaryUnit} onChange={(e) => setSecondaryUnit(e.target.value)} className="w-full h-[34px] px-1.5 border border-[#CBD5E1] rounded" /></div>
-                <div><label className="block text-[10px] text-slate-600">Factor</label><input type="number" value={conversionFactor} onChange={(e) => setConversionFactor(e.target.value)} className="w-full h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" /></div>
+            <form onSubmit={handleSaveNewItem} className="p-4 grid grid-cols-2 gap-2.5 text-xs overflow-y-auto">
+              <div>
+                <label className="block text-[11px] text-slate-600">{tr(lang, 'Item Name*', 'आइटम का नाम*')}</label>
+                <input aria-label={tr(lang, 'Item Name', 'आइटम का नाम')} required value={name} onChange={(e) => setName(e.target.value)} className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded" />
               </div>
               <div>
-                <label className="block text-[11px] text-slate-600">Whsl / Retail / MRP ₹</label>
+                <label className="block text-[11px] text-slate-600">{tr(lang, 'Hindi Name', 'हिन्दी नाम')}</label>
+                <input aria-label={tr(lang, 'Hindi Name', 'हिन्दी नाम')} value={nameHi} onChange={(e) => setNameHi(e.target.value)} className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded" />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600">{tr(lang, 'Barcode', 'बारकोड')}</label>
+                <input aria-label={tr(lang, 'Item Barcode', 'आइटम बारकोड')} value={barcode} onChange={(e) => setBarcode(e.target.value)} placeholder={tr(lang, 'Auto-generated if blank', 'खाली छोड़ने पर स्वतः बनेगा')} className="w-full h-[34px] px-2 font-mono border border-[#CBD5E1] rounded" />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600">{tr(lang, 'HSN Code', 'एचएसएन कोड')}</label>
+                <input aria-label={tr(lang, 'HSN Code', 'एचएसएन कोड')} value={hsnCode} onChange={(e) => setHsnCode(e.target.value)} className="w-full h-[34px] px-2 font-mono border border-[#CBD5E1] rounded" />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600">{tr(lang, 'Broad Account Head', 'खाता शीर्ष')}</label>
+                <input value={accountHead} onChange={(e) => setAccountHead(e.target.value)} placeholder={tr(lang, 'e.g. Rice A/c', 'जैसे: अनाज खाता')} className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded" />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600">{tr(lang, 'Item Group', 'आइटम समूह')}</label>
+                <input value={itemGroup} onChange={(e) => setItemGroup(e.target.value)} className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded" />
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                <div><label className="block text-[10px] text-slate-600">{tr(lang, 'Pri Unit', 'मुख्य इकाई')}</label><input value={primaryUnit} onChange={(e) => setPrimaryUnit(e.target.value)} className="w-full h-[34px] px-1.5 border border-[#CBD5E1] rounded" /></div>
+                <div><label className="block text-[10px] text-slate-600">{tr(lang, 'Sec Unit', 'छोटी इकाई')}</label><input value={secondaryUnit} onChange={(e) => setSecondaryUnit(e.target.value)} className="w-full h-[34px] px-1.5 border border-[#CBD5E1] rounded" /></div>
+                <div><label className="block text-[10px] text-slate-600">{tr(lang, 'Factor', 'गुणक')}</label><input type="number" value={conversionFactor} onChange={(e) => setConversionFactor(e.target.value)} className="w-full h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" /></div>
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-600">{tr(lang, 'Whsl / Retail / MRP ₹', 'थोक / खुदरा / एमआरपी ₹')}</label>
                 <div className="grid grid-cols-3 gap-1">
-                  <input aria-label="Wholesale Rate" type="number" placeholder="Whsl" value={wholesaleRate} onChange={(e) => setWholesaleRate(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" />
-                  <input aria-label="Retail Rate" type="number" placeholder="Retail" value={retailRate} onChange={(e) => setRetailRate(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" />
-                  <input aria-label="MRP" type="number" placeholder="MRP" value={mrp} onChange={(e) => setMrp(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" />
+                  <input aria-label={tr(lang, 'Wholesale Rate', 'थोक दर')} type="number" placeholder={tr(lang, 'Whsl', 'थोक')} value={wholesaleRate} onChange={(e) => setWholesaleRate(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" />
+                  <input aria-label={tr(lang, 'Retail Rate', 'खुदरा दर')} type="number" placeholder={tr(lang, 'Retail', 'खुदरा')} value={retailRate} onChange={(e) => setRetailRate(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" />
+                  <input aria-label={tr(lang, 'MRP', 'एमआरपी')} type="number" placeholder={tr(lang, 'MRP', 'एमआरपी')} value={mrp} onChange={(e) => setMrp(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" />
                 </div>
               </div>
               <div className="col-span-2">
-                <label className="block text-[11px] text-slate-600">Semi-Whsl ₹ / Cost ₹ / GST % / Open Qty</label>
+                <label className="block text-[11px] text-slate-600">{tr(lang, 'Semi-Whsl ₹ / Cost ₹ / GST % / Open Qty', 'अर्ध-थोक ₹ / लागत ₹ / जीएसटी % / प्रारंभिक स्टॉक')}</label>
                 <div className="grid grid-cols-4 gap-1.5">
-                  <input type="number" placeholder="Semi" value={semiWholesaleRate} onChange={(e) => setSemiWholesaleRate(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" />
-                  <input aria-label="Cost Price" type="number" placeholder="Cost" value={costPrice} onChange={(e) => setCostPrice(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" />
-                  <input aria-label="GST Percent" type="number" placeholder="GST%" value={gstPercent} onChange={(e) => setGstPercent(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" />
-                  <input aria-label="Opening Stock Qty" type="number" placeholder="Open Qty" disabled={isServiceItem} value={isServiceItem ? '0' : openingQty} onChange={(e) => setOpeningQty(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded disabled:bg-slate-100" />
+                  <input type="number" placeholder={tr(lang, 'Semi', 'अर्ध-थोक')} value={semiWholesaleRate} onChange={(e) => setSemiWholesaleRate(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" />
+                  <input aria-label={tr(lang, 'Cost Price', 'लागत दर')} type="number" placeholder={tr(lang, 'Cost', 'लागत')} value={costPrice} onChange={(e) => setCostPrice(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" />
+                  <input aria-label={tr(lang, 'GST Percent', 'जीएसटी प्रतिशत')} type="number" placeholder={tr(lang, 'GST%', 'जीएसटी%')} value={gstPercent} onChange={(e) => setGstPercent(e.target.value)} className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded" />
+                  <input
+                    aria-label={tr(lang, 'Opening Stock Qty', 'प्रारंभिक स्टॉक मात्रा')}
+                    type="number"
+                    placeholder={tr(lang, 'Open Qty', 'प्रारंभिक')}
+                    disabled={isServiceItem || footwearMode}
+                    value={isServiceItem ? '0' : footwearMode ? String(computedFootwearTotalPairs) : openingQty}
+                    onChange={(e) => setOpeningQty(e.target.value)}
+                    className="h-[34px] px-1.5 font-mono border border-[#CBD5E1] rounded disabled:bg-slate-100"
+                  />
                 </div>
               </div>
 
-              {/* Advanced Ezy Rokad Gold Item Flags */}
+              {/* Optional Footwear Size Matrix Panel */}
+              <div className="col-span-2 bg-sky-50/70 border border-sky-200 rounded p-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-2 text-[12px] font-bold text-slate-900 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      aria-label={t(lang, 'fwSizeMatrix')}
+                      checked={footwearMode}
+                      onChange={(e) => handleToggleFootwearMode(e.target.checked)}
+                    />
+                    <span>{t(lang, 'fwSizeMatrix')}</span>
+                  </label>
+                  {footwearMode && (
+                    <span className="font-mono text-[11px] font-bold text-[#047857]">
+                      {tr(lang, 'Total Opening:', 'कुल प्रारंभिक:')} {computedFootwearTotalPairs} {t(lang, 'fwPairs')}
+                    </span>
+                  )}
+                </div>
+
+                {footwearMode && (
+                  <div className="space-y-2.5 pt-1 border-t border-sky-200">
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                      <div>
+                        <label className="block text-[10px] text-slate-600">{t(lang, 'fwBrand')}</label>
+                        <input
+                          aria-label={t(lang, 'fwBrand')}
+                          value={fwBrand}
+                          onChange={(e) => setFwBrand(e.target.value)}
+                          placeholder={tr(lang, 'e.g. VKC Pride', 'जैसे: वीकेसी प्राइड')}
+                          className="w-full h-[30px] px-1.5 border border-[#CBD5E1] rounded bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-slate-600">{t(lang, 'fwArticleNo')}</label>
+                        <input
+                          aria-label={t(lang, 'fwArticleNo')}
+                          value={fwArticleNo}
+                          onChange={(e) => setFwArticleNo(e.target.value)}
+                          placeholder={tr(lang, 'e.g. VKC-118', 'जैसे: VKC-118')}
+                          className="w-full h-[30px] px-1.5 font-mono border border-[#CBD5E1] rounded bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-slate-600">{t(lang, 'fwColor')}</label>
+                        <input
+                          aria-label={t(lang, 'fwColor')}
+                          value={fwColor}
+                          onChange={(e) => setFwColor(e.target.value)}
+                          placeholder={tr(lang, 'Black / Tan', 'काला / भूरा')}
+                          className="w-full h-[30px] px-1.5 border border-[#CBD5E1] rounded bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-slate-600">{tr(lang, 'Group', 'वर्ग')}</label>
+                        <select
+                          aria-label={tr(lang, 'Footwear Group', 'फुटवियर वर्ग')}
+                          value={fwGroup}
+                          onChange={(e) => setFwGroup(e.target.value as FootwearGroup)}
+                          className="w-full h-[30px] px-1.5 border border-[#CBD5E1] rounded bg-white"
+                        >
+                          <option value="Gents">{t(lang, 'fwGents')}</option>
+                          <option value="Ladies">{t(lang, 'fwLadies')}</option>
+                          <option value="Kids">{t(lang, 'fwKids')}</option>
+                          <option value="General">{t(lang, 'fwGeneral')}</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-slate-600">
+                          {tr(lang, 'Pairs / Carton', 'जोड़ी / पेटी')}
+                        </label>
+                        <input
+                          aria-label={tr(lang, 'Pairs per Carton', 'प्रति पेटी जोड़ी')}
+                          type="number"
+                          min="1"
+                          value={fwPairsPerCarton}
+                          onChange={(e) => {
+                            setFwPairsPerCarton(e.target.value);
+                            setConversionFactor(e.target.value || '12');
+                          }}
+                          className="w-full h-[30px] px-1.5 font-mono border border-[#CBD5E1] rounded bg-white"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Quick Set-Run Presets & All 1-13 toggle */}
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="text-[10.5px] font-semibold text-slate-600">
+                          {tr(lang, 'Size Preset:', 'साइज सेट:')}
+                        </span>
+                        {FOOTWEAR_SIZE_PRESETS.map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => applyFootwearPreset(preset.id)}
+                            className="h-[24px] px-2 rounded border border-sky-300 bg-white hover:bg-sky-100 text-[10.5px] font-semibold text-slate-800"
+                          >
+                            {lang === 'hi' ? preset.labelHi : preset.labelEn}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => setFwShowAllSizes((v) => !v)}
+                          className={`h-[24px] px-2 rounded border text-[10.5px] font-semibold ${
+                            fwShowAllSizes
+                              ? 'bg-[#0F172A] text-white border-[#0F172A]'
+                              : 'bg-white text-slate-700 border-[#CBD5E1]'
+                          }`}
+                        >
+                          {tr(lang, 'All 1–13', 'सभी 1–13')}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Opening Pair Grid */}
+                    <div className="grid grid-cols-5 sm:grid-cols-7 gap-1.5">
+                      {(fwShowAllSizes ? [...FOOTWEAR_ALL_SIZES] : fwVisibleSizes).map((sz) => (
+                        <div key={sz} className="bg-white border border-sky-200 rounded p-1 text-center">
+                          <label className="block text-[10px] font-bold text-slate-700">
+                            {t(lang, 'fwSize')} {sz}
+                          </label>
+                          <input
+                            aria-label={`${t(lang, 'fwSize')} ${sz} ${t(lang, 'fwPairs')}`}
+                            type="number"
+                            min="0"
+                            value={fwSizeInputs[sz] ?? '0'}
+                            onChange={(e) =>
+                              setFwSizeInputs((prev) => ({ ...prev, [sz]: e.target.value }))
+                            }
+                            className="w-full h-[26px] mt-0.5 px-1 font-mono text-center border border-[#CBD5E1] rounded text-[11px]"
+                          />
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* 1-Click Footwear GST Slab */}
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-800 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={fwGstSlab}
+                        onChange={(e) => {
+                          setFwGstSlab(e.target.checked);
+                          if (e.target.checked) setEnableTaxSlabs(false);
+                        }}
+                      />
+                      <span>
+                        {t(lang, 'fwGstSlab')} ({tr(lang, '≤ ₹1,000 → 5%, > ₹1,000 → 18%', '≤ ₹1,000 पर 5%, > ₹1,000 पर 18%')})
+                      </span>
+                    </label>
+                  </div>
+                )}
+              </div>
+
+              {/* Advanced Item Flags */}
               <div className="col-span-2 bg-slate-50 border border-slate-200 rounded p-2 space-y-2">
                 <div className="flex flex-wrap items-center gap-4 text-[11.5px] font-medium text-slate-800">
                   <label className="inline-flex items-center gap-1.5 cursor-pointer">
@@ -872,7 +1344,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                       checked={trackSerials}
                       onChange={(e) => setTrackSerials(e.target.checked)}
                     />
-                    Track IMEI / Serial Nos
+                    {tr(lang, 'Track IMEI / Serial Nos', 'सीरियल / आईएमईआई ट्रैक करें')}
                   </label>
                   <label className="inline-flex items-center gap-1.5 cursor-pointer">
                     <input
@@ -883,7 +1355,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         if (e.target.checked) setIsFixedAsset(false);
                       }}
                     />
-                    Service Item (No Stock)
+                    {tr(lang, 'Service Item (No Stock)', 'सेवा आइटम (बिना स्टॉक)')}
                   </label>
                   <label className="inline-flex items-center gap-1.5 cursor-pointer">
                     <input
@@ -894,59 +1366,69 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         if (e.target.checked) setIsServiceItem(false);
                       }}
                     />
-                    Fixed Asset (Capital A/c)
+                    {tr(lang, 'Fixed Asset (Capital A/c)', 'स्थायी संपत्ति (पूंजी खाता)')}
                   </label>
                 </div>
 
-                <div className="border-t border-slate-200 pt-1.5">
-                  <label className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-slate-800 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={enableTaxSlabs}
-                      onChange={(e) => setEnableTaxSlabs(e.target.checked)}
-                    />
-                    Enable Rate-Slab GST (e.g. Apparel/Footwear: ≤ ₹1000 @ 5%, &gt; ₹1000 @ 12%)
-                  </label>
-                  {enableTaxSlabs && (
-                    <div className="grid grid-cols-3 gap-1.5 mt-1.5">
-                      <div>
-                        <label className="block text-[10px] text-slate-500">Rate Threshold ₹</label>
-                        <input
-                          aria-label="Slab Rate Threshold"
-                          type="number"
-                          value={slabThreshold}
-                          onChange={(e) => setSlabThreshold(e.target.value)}
-                          className="w-full h-[30px] px-1.5 font-mono border border-[#CBD5E1] rounded bg-white"
-                        />
+                {!fwGstSlab && (
+                  <div className="border-t border-slate-200 pt-1.5">
+                    <label className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-slate-800 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={enableTaxSlabs}
+                        onChange={(e) => setEnableTaxSlabs(e.target.checked)}
+                      />
+                      {tr(
+                        lang,
+                        'Enable Rate-Slab GST (e.g. ≤ ₹1000 @ 5%, > ₹1000 @ 12%)',
+                        'दर-स्लैब जीएसटी चालू करें (जैसे: ≤ ₹1000 पर 5%, > ₹1000 पर 12%)'
+                      )}
+                    </label>
+                    {enableTaxSlabs && (
+                      <div className="grid grid-cols-3 gap-1.5 mt-1.5">
+                        <div>
+                          <label className="block text-[10px] text-slate-500">{tr(lang, 'Rate Threshold ₹', 'दर सीमा ₹')}</label>
+                          <input
+                            aria-label={tr(lang, 'Slab Rate Threshold', 'स्लैब दर सीमा')}
+                            type="number"
+                            value={slabThreshold}
+                            onChange={(e) => setSlabThreshold(e.target.value)}
+                            className="w-full h-[30px] px-1.5 font-mono border border-[#CBD5E1] rounded bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-500">{tr(lang, 'GST% ≤ Threshold', 'जीएसटी% ≤ सीमा')}</label>
+                          <input
+                            aria-label={tr(lang, 'Low Slab GST Percent', 'कम स्लैब जीएसटी')}
+                            type="number"
+                            value={slabLowGst}
+                            onChange={(e) => setSlabLowGst(e.target.value)}
+                            className="w-full h-[30px] px-1.5 font-mono border border-[#CBD5E1] rounded bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-500">{tr(lang, 'GST% > Threshold', 'जीएसटी% > सीमा')}</label>
+                          <input
+                            aria-label={tr(lang, 'High Slab GST Percent', 'उच्च स्लैब जीएसटी')}
+                            type="number"
+                            value={slabHighGst}
+                            onChange={(e) => setSlabHighGst(e.target.value)}
+                            className="w-full h-[30px] px-1.5 font-mono border border-[#CBD5E1] rounded bg-white"
+                          />
+                        </div>
                       </div>
-                      <div>
-                        <label className="block text-[10px] text-slate-500">GST% ≤ Threshold</label>
-                        <input
-                          aria-label="Low Slab GST Percent"
-                          type="number"
-                          value={slabLowGst}
-                          onChange={(e) => setSlabLowGst(e.target.value)}
-                          className="w-full h-[30px] px-1.5 font-mono border border-[#CBD5E1] rounded bg-white"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] text-slate-500">GST% &gt; Threshold</label>
-                        <input
-                          aria-label="High Slab GST Percent"
-                          type="number"
-                          value={slabHighGst}
-                          onChange={(e) => setSlabHighGst(e.target.value)}
-                          className="w-full h-[30px] px-1.5 font-mono border border-[#CBD5E1] rounded bg-white"
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="col-span-2 flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setShowItemModal(false)} className="h-[32px] px-3 border border-[#CBD5E1] rounded">Cancel</button>
-                <button type="submit" className="h-[32px] px-4 bg-[#0F172A] text-white font-semibold rounded">Save Item</button>
+                <button type="button" onClick={() => setShowItemModal(false)} className="h-[32px] px-3 border border-[#CBD5E1] rounded">
+                  {tr(lang, 'Cancel', 'रद्द करें')}
+                </button>
+                <button type="submit" className="h-[32px] px-4 bg-[#0F172A] text-white font-semibold rounded">
+                  {tr(lang, 'Save Item', 'आइटम सहेजें')}
+                </button>
               </div>
             </form>
           </div>
@@ -957,39 +1439,41 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4" role="dialog" aria-modal="true">
           <div className="bg-white border border-[#CBD5E1] rounded max-w-lg w-full overflow-hidden">
             <div className="bg-[#0F172A] text-white px-4 py-2.5 flex items-center justify-between text-xs font-semibold">
-              <span>Create Auto-Production (BOM) Recipe</span>
-              <button type="button" onClick={() => setShowBomModal(false)} aria-label="Close BOM modal"><X className="w-4 h-4" /></button>
+              <span>{tr(lang, 'Create Auto-Production Recipe', 'स्वचालित उत्पादन सूत्र बनाएँ')}</span>
+              <button type="button" onClick={() => setShowBomModal(false)} aria-label={tr(lang, 'Close modal', 'बंद करें')}><X className="w-4 h-4" /></button>
             </div>
             <form onSubmit={handleSaveNewBom} className="p-4 space-y-3 text-xs">
               <div>
-                <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Recipe Name *</label>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">{tr(lang, 'Recipe Name *', 'सूत्र का नाम *')}</label>
                 <input
                   required
-                  aria-label="BOM Recipe Name"
+                  aria-label={tr(lang, 'Recipe Name', 'सूत्र का नाम')}
                   value={bomName}
                   onChange={(e) => setBomName(e.target.value)}
-                  placeholder="e.g. Repack 50kg Rice Bag into 1kg Pouches"
+                  placeholder={tr(lang, 'e.g. Repack 50kg Rice Bag into 1kg Pouches', 'जैसे: 50 किग्रा चावल बोरी से 1 किग्रा पैकेट')}
                   className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded"
                 />
               </div>
               <div className="grid grid-cols-3 gap-2">
                 <div className="col-span-2">
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Finished Item Produced *</label>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">{tr(lang, 'Finished Item Produced *', 'तैयार होने वाला माल *')}</label>
                   <select
-                    aria-label="Finished Item"
+                    aria-label={tr(lang, 'Finished Item', 'तैयार माल')}
                     value={bomFinishedItemId}
                     onChange={(e) => setBomFinishedItemId(e.target.value)}
                     className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded bg-white"
                   >
                     {activeItems.map((it) => (
-                      <option key={it.id} value={it.id}>{it.name} ({it.secondaryUnit})</option>
+                      <option key={it.id} value={it.id}>
+                        {lang === 'hi' ? it.nameHi : it.name} ({translateUnit(lang, it.secondaryUnit)})
+                      </option>
                     ))}
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Finished Qty / Batch</label>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">{tr(lang, 'Finished Qty / Batch', 'प्रति बैच तैयार मात्रा')}</label>
                   <input
-                    aria-label="Finished Qty Per Batch"
+                    aria-label={tr(lang, 'Finished Qty Per Batch', 'प्रति बैच तैयार मात्रा')}
                     type="number"
                     step="0.01"
                     value={bomFinishedQty}
@@ -999,20 +1483,24 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                 </div>
               </div>
               <div className="bg-slate-50 border border-slate-200 rounded p-2.5 space-y-2">
-                <div className="text-[11px] font-semibold text-slate-700">Raw Material Consumed per Batch</div>
+                <div className="text-[11px] font-semibold text-slate-700">
+                  {tr(lang, 'Raw Material Consumed per Batch', 'प्रति बैच प्रयुक्त कच्चा माल')}
+                </div>
                 <div className="grid grid-cols-12 gap-1.5 items-end">
                   <select
-                    aria-label="Raw Material Item"
+                    aria-label={tr(lang, 'Raw Material Item', 'कच्चा माल आइटम')}
                     value={bomRawItemId}
                     onChange={(e) => setBomRawItemId(e.target.value)}
                     className="col-span-7 h-[32px] px-2 border border-[#CBD5E1] rounded bg-white"
                   >
                     {activeItems.map((it) => (
-                      <option key={it.id} value={it.id}>{it.name} ({it.secondaryUnit})</option>
+                      <option key={it.id} value={it.id}>
+                        {lang === 'hi' ? it.nameHi : it.name} ({translateUnit(lang, it.secondaryUnit)})
+                      </option>
                     ))}
                   </select>
                   <input
-                    aria-label="Raw Material Qty"
+                    aria-label={tr(lang, 'Raw Material Qty', 'कच्चे माल की मात्रा')}
                     type="number"
                     step="0.01"
                     value={bomRawQty}
@@ -1028,7 +1516,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                         ...prev.filter((x) => x.itemId !== rm.id),
                         {
                           itemId: rm.id,
-                          itemName: rm.name,
+                          itemName: lang === 'hi' ? rm.nameHi : rm.name,
                           qtyPerBatch: Number(bomRawQty) || 1,
                           unit: rm.secondaryUnit || rm.primaryUnit,
                         },
@@ -1036,7 +1524,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     }}
                     className="col-span-2 h-[32px] bg-slate-800 text-white rounded font-semibold"
                   >
-                    + Add
+                    {tr(lang, '+ Add', '+ जोड़ें')}
                   </button>
                 </div>
                 {bomRawList.length > 0 && (
@@ -1044,15 +1532,19 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                     {bomRawList.map((rm) => (
                       <div key={rm.itemId} className="flex items-center justify-between bg-white border border-slate-200 rounded px-2 py-1 text-[11px]">
                         <span>{rm.itemName}</span>
-                        <span className="font-mono font-semibold">{rm.qtyPerBatch} {rm.unit}</span>
+                        <span className="font-mono font-semibold">{rm.qtyPerBatch} {translateUnit(lang, rm.unit)}</span>
                       </div>
                     ))}
                   </div>
                 )}
               </div>
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
-                <button type="button" onClick={() => setShowBomModal(false)} className="h-[32px] px-3 border border-[#CBD5E1] rounded">Cancel</button>
-                <button type="submit" className="h-[32px] px-4 bg-[#0F172A] text-white font-semibold rounded">Save BOM Recipe</button>
+                <button type="button" onClick={() => setShowBomModal(false)} className="h-[32px] px-3 border border-[#CBD5E1] rounded">
+                  {tr(lang, 'Cancel', 'रद्द करें')}
+                </button>
+                <button type="submit" className="h-[32px] px-4 bg-[#0F172A] text-white font-semibold rounded">
+                  {tr(lang, 'Save Recipe', 'सूत्र सहेजें')}
+                </button>
               </div>
             </form>
           </div>
@@ -1063,7 +1555,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4" role="dialog" aria-modal="true">
           <div className="bg-white border border-[#CBD5E1] rounded max-w-md w-full overflow-hidden">
             <div className="bg-[#0F172A] text-white px-4 py-2.5 flex items-center justify-between text-xs font-semibold">
-              <span>Multi-Godown Stock Transfer</span>
+              <span>{tr(lang, 'Multi-Godown Stock Transfer', 'गोदाम स्टॉक स्थानांतरण')}</span>
               <button type="button" onClick={() => setShowTransferModal(false)}><X className="w-4 h-4" /></button>
             </div>
             <form
@@ -1075,7 +1567,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   id: generateId('trf'),
                   date: todayISO(),
                   itemId: it.id,
-                  itemName: it.name,
+                  itemName: lang === 'hi' ? it.nameHi : it.name,
                   fromGodownId: trFromGodown,
                   toGodownId: trToGodown,
                   qty: Number(trQty) || 0,
@@ -1084,26 +1576,36 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   updated_at: Date.now(),
                 });
                 setShowTransferModal(false);
-                setStatusMsg(`Transferred ${trQty} ${it.secondaryUnit} of ${it.name}.`);
+                setStatusMsg(
+                  tr(
+                    lang,
+                    `Transferred ${trQty} ${it.secondaryUnit} of ${it.name}.`,
+                    `${it.nameHi} की ${trQty} ${translateUnit(lang, it.secondaryUnit)} मात्रा स्थानांतरित की गई।`
+                  )
+                );
               }}
               className="p-4 space-y-2.5 text-xs"
             >
               <select value={trItemId} onChange={(e) => setTrItemId(e.target.value)} className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded bg-white">
-                {activeItems.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
+                {activeItems.map((i) => <option key={i.id} value={i.id}>{lang === 'hi' ? i.nameHi : i.name}</option>)}
               </select>
               <div className="grid grid-cols-2 gap-2">
                 <select value={trFromGodown} onChange={(e) => setTrFromGodown(e.target.value)} className="h-[34px] px-2 border border-[#CBD5E1] rounded bg-white">
-                  {activeGodowns.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+                  {activeGodowns.map((g) => <option key={g.id} value={g.id}>{displayGodownName(g)}</option>)}
                 </select>
                 <select value={trToGodown} onChange={(e) => setTrToGodown(e.target.value)} className="h-[34px] px-2 border border-[#CBD5E1] rounded bg-white">
-                  {activeGodowns.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+                  {activeGodowns.map((g) => <option key={g.id} value={g.id}>{displayGodownName(g)}</option>)}
                 </select>
               </div>
-              <input type="number" value={trQty} onChange={(e) => setTrQty(e.target.value)} placeholder="Qty" className="w-full h-[34px] px-2 font-mono border border-[#CBD5E1] rounded" />
-              <input value={trNotes} onChange={(e) => setTrNotes(e.target.value)} placeholder="Transfer notes" className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded" />
+              <input type="number" value={trQty} onChange={(e) => setTrQty(e.target.value)} placeholder={tr(lang, 'Qty', 'मात्रा')} className="w-full h-[34px] px-2 font-mono border border-[#CBD5E1] rounded" />
+              <input value={trNotes} onChange={(e) => setTrNotes(e.target.value)} placeholder={tr(lang, 'Transfer notes', 'स्थानांतरण टिप्पणी')} className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded" />
               <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => setShowTransferModal(false)} className="h-[32px] px-3 border border-[#CBD5E1] rounded">Cancel</button>
-                <button type="submit" className="h-[32px] px-3 bg-[#0F172A] text-white font-semibold rounded">Transfer</button>
+                <button type="button" onClick={() => setShowTransferModal(false)} className="h-[32px] px-3 border border-[#CBD5E1] rounded">
+                  {tr(lang, 'Cancel', 'रद्द करें')}
+                </button>
+                <button type="submit" className="h-[32px] px-3 bg-[#0F172A] text-white font-semibold rounded">
+                  {tr(lang, 'Transfer', 'स्थानांतरित करें')}
+                </button>
               </div>
             </form>
           </div>
@@ -1114,36 +1616,48 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4" role="dialog" aria-modal="true">
           <div className="bg-white border border-[#CBD5E1] rounded max-w-md w-full overflow-hidden">
             <div className="bg-[#0F172A] text-white px-4 py-2.5 flex items-center justify-between text-xs font-semibold">
-              <span>Merge Duplicate Inventory Items</span>
+              <span>{tr(lang, 'Merge Duplicate Inventory Items', 'डुप्लीकेट आइटम मिलाएँ')}</span>
               <button type="button" onClick={() => setShowMergeModal(false)}><X className="w-4 h-4" /></button>
             </div>
             <div className="p-4 space-y-2.5 text-xs">
               <div>
-                <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Duplicate Item (Merge From)</label>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                  {tr(lang, 'Duplicate Item (Merge From)', 'डुप्लीकेट आइटम (जिसे मिलाना है)')}
+                </label>
                 <select value={mergeSrc} onChange={(e) => setMergeSrc(e.target.value)} className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded bg-white">
-                  {activeItems.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
+                  {activeItems.map((i) => <option key={i.id} value={i.id}>{lang === 'hi' ? i.nameHi : i.name}</option>)}
                 </select>
               </div>
               <div>
-                <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Primary Item (Consolidate Into)</label>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                  {tr(lang, 'Primary Item (Consolidate Into)', 'मुख्य आइटम (जिसमें मिलाना है)')}
+                </label>
                 <select value={mergeTgt} onChange={(e) => setMergeTgt(e.target.value)} className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded bg-white">
-                  {activeItems.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
+                  {activeItems.map((i) => <option key={i.id} value={i.id}>{lang === 'hi' ? i.nameHi : i.name}</option>)}
                 </select>
               </div>
               <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => setShowMergeModal(false)} className="h-[32px] px-3 border border-[#CBD5E1] rounded">Cancel</button>
+                <button type="button" onClick={() => setShowMergeModal(false)} className="h-[32px] px-3 border border-[#CBD5E1] rounded">
+                  {tr(lang, 'Cancel', 'रद्द करें')}
+                </button>
                 <button
                   type="button"
                   onClick={async () => {
                     if (mergeSrc && mergeTgt && mergeSrc !== mergeTgt) {
                       await mergeDuplicateItems(mergeSrc, mergeTgt);
                       setShowMergeModal(false);
-                      setStatusMsg('Duplicate items merged and godown stock consolidated.');
+                      setStatusMsg(
+                        tr(
+                          lang,
+                          'Duplicate items merged and godown stock consolidated.',
+                          'डुप्लीकेट आइटम सफलतापूर्वक मिला दिए गए और गोदाम स्टॉक एकीकृत हो गया।'
+                        )
+                      );
                     }
                   }}
                   className="h-[32px] px-3 bg-[#B91C1C] text-white font-semibold rounded"
                 >
-                  Merge Items
+                  {tr(lang, 'Merge Items', 'आइटम मिलाएँ')}
                 </button>
               </div>
             </div>
@@ -1155,7 +1669,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4" role="dialog" aria-modal="true">
           <div className="bg-white border border-[#CBD5E1] rounded max-w-sm w-full overflow-hidden">
             <div className="bg-[#0F172A] text-white px-4 py-2.5 flex items-center justify-between text-xs font-semibold">
-              <span>Add Godown</span>
+              <span>{tr(lang, 'Add Godown', 'नया गोदाम जोड़ें')}</span>
               <button type="button" onClick={() => setShowGodownModal(false)}><X className="w-4 h-4" /></button>
             </div>
             <form
@@ -1166,28 +1680,35 @@ export const InventoryView: React.FC<InventoryViewProps> = ({
                   id: generateId('gdw'),
                   name: gdwName.trim(),
                   nameHi: gdwName.trim(),
-                  location: gdwLocation.trim() || 'Shop',
+                  location: gdwLocation.trim() || tr(lang, 'Shop', 'दुकान'),
                   isDefault: false,
                   updated_at: Date.now(),
                 });
                 setShowGodownModal(false);
                 setGdwName('');
+                setGdwLocation('');
               }}
               className="p-4 space-y-2.5 text-xs"
             >
-              <input required value={gdwName} onChange={(e) => setGdwName(e.target.value)} placeholder="Godown Name*" className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded" />
-              <input value={gdwLocation} onChange={(e) => setGdwLocation(e.target.value)} placeholder="Location" className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded" />
+              <input required value={gdwName} onChange={(e) => setGdwName(e.target.value)} placeholder={tr(lang, 'Godown Name*', 'गोदाम का नाम*')} className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded" />
+              <input value={gdwLocation} onChange={(e) => setGdwLocation(e.target.value)} placeholder={tr(lang, 'Location', 'स्थान / पता')} className="w-full h-[34px] px-2 border border-[#CBD5E1] rounded" />
               <div className="flex justify-end gap-2">
-                <button type="button" onClick={() => setShowGodownModal(false)} className="h-[32px] px-3 border border-[#CBD5E1] rounded">Cancel</button>
-                <button type="submit" className="h-[32px] px-3 bg-[#0F172A] text-white font-semibold rounded">Save</button>
+                <button type="button" onClick={() => setShowGodownModal(false)} className="h-[32px] px-3 border border-[#CBD5E1] rounded">
+                  {tr(lang, 'Cancel', 'रद्द करें')}
+                </button>
+                <button type="submit" className="h-[32px] px-3 bg-[#0F172A] text-white font-semibold rounded">
+                  {tr(lang, 'Save', 'सहेजें')}
+                </button>
               </div>
             </form>
           </div>
         </div>
       )}
+
       {barcodeModalItem !== undefined && (
         <BarcodeStickerModal
-          firmName={firmName}
+          lang={lang}
+          firmName={translateFirmName(lang, firmName)}
           items={activeItems}
           initialItem={barcodeModalItem}
           onClose={() => setBarcodeModalItem(undefined)}

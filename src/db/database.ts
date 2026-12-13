@@ -30,6 +30,7 @@ import type {
 } from '../types/models';
 import { round3 } from '../engine/talpati';
 import { buildSwappedRokadEntry, MAX_HOLD_BILLS } from '../engine/ezyParity';
+import { applySizeStockChanges } from '../engine/footwearEngine';
 
 const DEVICE_ID_KEY = 'khatapanna_device_id';
 const PROFILE_CACHE_KEY = 'khatapanna_google_profile_v1';
@@ -989,9 +990,24 @@ export async function saveInvoiceWithStockAndRokad(invoice: Invoice): Promise<vo
               ? line.baseUnitDelta
               : -line.baseUnitDelta;
           const nextStock = round3(current + stockChange);
+          let nextSizeStock = item.sizeStock;
+          if (line.sizeBreakdown && Object.keys(line.sizeBreakdown).length > 0) {
+            const dir = stamped.type === 'purchase' || stamped.type === 'stock_only' ? 1 : -1;
+            const retSign = line.isReturn ? -1 : 1;
+            const deltas: Record<string, number> = {};
+            for (const [sz, qty] of Object.entries(line.sizeBreakdown)) {
+              deltas[sz] = round3((Number(qty) || 0) * dir * retSign);
+            }
+            nextSizeStock = applySizeStockChanges(item.sizeStock, deltas);
+          } else if (line.footwearSize) {
+            nextSizeStock = applySizeStockChanges(item.sizeStock, {
+              [line.footwearSize]: stockChange,
+            });
+          }
           const updatedItem: InventoryItem = {
             ...item,
             godownStock: { ...item.godownStock, [line.godownId]: nextStock },
+            ...(nextSizeStock ? { sizeStock: nextSizeStock } : {}),
             updated_at: Date.now(),
           };
           await db.items.put(updatedItem);
@@ -1295,13 +1311,23 @@ export async function applyIncomingEnvelopes(envelopes: SyncEnvelope[]): Promise
 
 export async function markAllEventsSynced(): Promise<void> {
   await db.transaction('rw', [db.sync_events, db.sync_outbox], async () => {
-    const pending = await db.sync_events.where('sync_status').equals('pending').toArray();
+    const pending = await db.sync_events
+      .where('sync_status')
+      .anyOf(['pending', 'failed'])
+      .toArray();
     if (pending.length > 0) {
-      await db.sync_events.bulkPut(pending.map((e) => ({ ...e, sync_status: 'synced' })));
+      await db.sync_events.bulkPut(
+        pending.map((e) => ({ ...e, sync_status: 'synced', last_error: undefined }))
+      );
     }
-    const pendingOut = await db.sync_outbox.where('sync_status').equals('pending').toArray();
+    const pendingOut = await db.sync_outbox
+      .where('sync_status')
+      .anyOf(['pending', 'failed'])
+      .toArray();
     if (pendingOut.length > 0) {
-      await db.sync_outbox.bulkPut(pendingOut.map((o) => ({ ...o, sync_status: 'synced' })));
+      await db.sync_outbox.bulkPut(
+        pendingOut.map((o) => ({ ...o, sync_status: 'synced', last_error: undefined }))
+      );
     }
   });
 }
@@ -1351,7 +1377,7 @@ export async function appendSyncLog(entry: Omit<SyncLogEntry, 'id'>): Promise<vo
 }
 
 export async function getPendingOutboxRecords(): Promise<SyncOutboxRecord[]> {
-  return db.sync_outbox.where('sync_status').equals('pending').sortBy('updated_at');
+  return db.sync_outbox.where('sync_status').anyOf(['pending', 'failed']).sortBy('updated_at');
 }
 
 export async function markOutboxRecordsSynced(outboxIds: string[], envelopeKeys: string[]): Promise<void> {
@@ -1360,16 +1386,77 @@ export async function markOutboxRecordsSynced(outboxIds: string[], envelopeKeys:
       const rows = await db.sync_outbox.bulkGet(outboxIds);
       const valid = rows.filter((r): r is SyncOutboxRecord => Boolean(r));
       if (valid.length > 0) {
-        await db.sync_outbox.bulkPut(valid.map((r) => ({ ...r, sync_status: 'synced' })));
+        await db.sync_outbox.bulkPut(
+          valid.map((r) => ({ ...r, sync_status: 'synced', last_error: undefined }))
+        );
       }
     }
     if (envelopeKeys.length > 0) {
       const envs = await db.sync_events.bulkGet(envelopeKeys);
       const validEnvs = envs.filter((e): e is SyncEnvelope => Boolean(e));
       if (validEnvs.length > 0) {
-        await db.sync_events.bulkPut(validEnvs.map((e) => ({ ...e, sync_status: 'synced' })));
+        await db.sync_events.bulkPut(
+          validEnvs.map((e) => ({ ...e, sync_status: 'synced', last_error: undefined }))
+        );
       }
     }
+  });
+}
+
+export async function markOutboxRecordsFailed(
+  outboxIds: string[],
+  envelopeKeys: string[],
+  errorMessage: string
+): Promise<void> {
+  await db.transaction('rw', [db.sync_outbox, db.sync_events], async () => {
+    if (outboxIds.length > 0) {
+      const rows = await db.sync_outbox.bulkGet(outboxIds);
+      const valid = rows.filter((r): r is SyncOutboxRecord => Boolean(r));
+      if (valid.length > 0) {
+        await db.sync_outbox.bulkPut(
+          valid.map((r) => ({ ...r, sync_status: 'failed', last_error: errorMessage }))
+        );
+      }
+    }
+    if (envelopeKeys.length > 0) {
+      const envs = await db.sync_events.bulkGet(envelopeKeys);
+      const validEnvs = envs.filter((e): e is SyncEnvelope => Boolean(e));
+      if (validEnvs.length > 0) {
+        await db.sync_events.bulkPut(
+          validEnvs.map((e) => ({ ...e, sync_status: 'failed', last_error: errorMessage }))
+        );
+      }
+    }
+  });
+}
+
+/**
+ * Deletes a queued sync item cleanly from both Dexie `sync_outbox` and `sync_events`
+ * so the header badge count, Sync Queue Inspector modal, and Local Event Store stay in sync.
+ */
+export async function deleteQueuedSyncItem(
+  envelopeId: string,
+  outboxIds: string[] = []
+): Promise<void> {
+  const sepIdx = envelopeId.indexOf(':');
+  const entityType = sepIdx > 0 ? envelopeId.slice(0, sepIdx) : '';
+  const entityId = sepIdx > 0 ? envelopeId.slice(sepIdx + 1) : '';
+
+  await db.transaction('rw', [db.sync_outbox, db.sync_events], async () => {
+    if (outboxIds.length > 0) {
+      await db.sync_outbox.bulkDelete(outboxIds);
+    }
+    if (entityType && entityId) {
+      const matchingOutbox = await db.sync_outbox
+        .where('entity_id')
+        .equals(entityId)
+        .filter((r) => r.entity_type === entityType && r.sync_status !== 'synced')
+        .primaryKeys();
+      if (matchingOutbox.length > 0) {
+        await db.sync_outbox.bulkDelete(matchingOutbox);
+      }
+    }
+    await db.sync_events.delete(envelopeId);
   });
 }
 

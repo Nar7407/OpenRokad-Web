@@ -3,7 +3,7 @@ import { CheckCircle2, PackagePlus, ShieldAlert, UserPlus, X } from 'lucide-reac
 import type { Godown, InventoryItem, Language, Party, PartyRole } from '../types/models';
 import { generateId, saveItem, saveParty } from '../db/database';
 import { validateAndLookupGstin } from '../engine/erpEngines';
-import { INDIAN_STATES } from '../i18n/translations';
+import { INDIAN_STATES, t, tr, translateStateName, translateUnit } from '../i18n/translations';
 import { handleCounterKeyboardNav } from '../utils/keyboardNav';
 
 interface QuickPartyModalProps {
@@ -114,16 +114,14 @@ export const QuickPartyModal: React.FC<QuickPartyModalProps> = ({
           <div className="flex items-center gap-2">
             <UserPlus className="w-4 h-4 text-amber-400" />
             <h3 className="text-[13px] font-bold">
-              {lang === 'hi'
-                ? 'नया खाता (Inline Naya Khata · Alt+C)'
-                : 'Naya Khata — Quick Party / Ledger (Alt+C)'}
+              {tr(lang, 'New Party / Ledger Master', 'नया पार्टी / खाता बनाएँ')}
             </h3>
           </div>
           <button
             type="button"
             onClick={onClose}
             className="text-slate-300 hover:text-white p-0.5 rounded"
-            aria-label="Close"
+            aria-label={t(lang, 'close')}
           >
             <X className="w-4 h-4" />
           </button>
@@ -136,17 +134,17 @@ export const QuickPartyModal: React.FC<QuickPartyModalProps> = ({
           className="p-4 space-y-3"
         >
           <p className="text-[11px] text-slate-500">
-            Creates a new ledger without losing your current bill or Rokad entry. Press{' '}
-            <kbd className="px-1 py-0.5 bg-slate-100 border border-slate-300 rounded font-mono text-[10px]">
-              Enter
-            </kbd>{' '}
-            to advance fields.
+            {tr(
+              lang,
+              'Creates a new ledger without losing your current bill or Rokad entry. Press Enter to advance fields.',
+              'वर्तमान बिल या रोकड़ एंट्री खोए बिना नया खाता बनाएँ। अगले बॉक्स में जाने हेतु एंटर दबाएँ।'
+            )}
           </p>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>
-              <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                Party / Account Name *
+              <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                {tr(lang, 'PARTY / ACCOUNT NAME *', 'पार्टी / खाते का नाम *')}
               </label>
               <input
                 ref={nameRef}
@@ -154,62 +152,62 @@ export const QuickPartyModal: React.FC<QuickPartyModalProps> = ({
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Maheshwari Kirana Store"
+                placeholder={tr(lang, 'e.g. Maheshwari Kirana Store', 'जैसे: माहेश्वरी किराना स्टोर')}
                 className="w-full h-[34px] px-2.5 border border-slate-300 rounded text-[12.5px]"
               />
             </div>
             <div>
-              <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                Hindi Name (हिन्दी नाम)
+              <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                {tr(lang, 'HINDI NAME', 'हिन्दी नाम (वैकल्पिक)')}
               </label>
               <input
                 type="text"
                 value={nameHi}
                 onChange={(e) => setNameHi(e.target.value)}
-                placeholder="Optional Devanagari name"
+                placeholder={tr(lang, 'Optional Devanagari name', 'देवनागरी नाम')}
                 className="w-full h-[34px] px-2.5 border border-slate-300 rounded text-[12.5px]"
               />
             </div>
 
             <div>
-              <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                Ledger Role / Group
+              <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                {tr(lang, 'LEDGER ROLE / GROUP', 'खाता वर्ग / समूह')}
               </label>
               <select
                 value={role}
                 onChange={(e) => setRole(e.target.value as PartyRole)}
                 className="w-full h-[34px] px-2 border border-slate-300 rounded text-[12.5px] bg-white"
               >
-                <option value="customer">Customer (ग्राहक / Sundry Debtor)</option>
-                <option value="supplier">Supplier (व्यापारी / Sundry Creditor)</option>
-                <option value="both">Both (Customer + Supplier)</option>
-                <option value="expense_ledger">Expense Ledger (खर्च खाता)</option>
-                <option value="bank">Bank / UPI Ledger (बैंक खाता)</option>
+                <option value="customer">{tr(lang, 'Customer (Sundry Debtor)', 'ग्राहक (देनदार)')}</option>
+                <option value="supplier">{tr(lang, 'Supplier (Sundry Creditor)', 'सप्लायर (लेनदार)')}</option>
+                <option value="both">{tr(lang, 'Both (Customer + Supplier)', 'दोनों (ग्राहक + सप्लायर)')}</option>
+                <option value="expense_ledger">{tr(lang, 'Expense Ledger', 'खर्च खाता')}</option>
+                <option value="bank">{tr(lang, 'Bank / UPI Ledger', 'बैंक / यूपीआई खाता')}</option>
               </select>
             </div>
             <div>
-              <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                Short Alias / Bazaar Code
+              <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                {tr(lang, 'SHORT ALIAS / BAZAAR CODE', 'संक्षिप्त कोड / उपनाम')}
               </label>
               <input
                 type="text"
                 value={alias}
                 onChange={(e) => setAlias(e.target.value)}
-                placeholder="e.g. MKS"
+                placeholder={tr(lang, 'e.g. MKS', 'जैसे: एमकेएस')}
                 className="w-full h-[34px] px-2.5 border border-slate-300 rounded text-[12.5px]"
               />
             </div>
 
             <div className="sm:col-span-2">
-              <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                GSTIN (Auto-Validates &amp; Detects State)
+              <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                {tr(lang, 'GSTIN (AUTO-VALIDATES & DETECTS STATE)', 'जीएसटीआईएन (स्वतः राज्य जाँच)')}
               </label>
               <div className="flex items-center gap-2">
                 <input
                   type="text"
                   value={gstin}
                   onChange={(e) => handleGstinChange(e.target.value)}
-                  placeholder="15-char GSTIN (optional)"
+                  placeholder={tr(lang, '15-char GSTIN (optional)', '15-अक्षर जीएसटीआईएन (वैकल्पिक)')}
                   className="flex-1 h-[34px] px-2.5 border border-slate-300 rounded font-mono text-[12.5px] uppercase"
                 />
                 {gstCheck && (
@@ -223,12 +221,12 @@ export const QuickPartyModal: React.FC<QuickPartyModalProps> = ({
                     {gstCheck.valid ? (
                       <>
                         <CheckCircle2 className="w-3.5 h-3.5" />
-                        {gstCheck.stateCode}-{gstCheck.stateName}
+                        {gstCheck.stateCode}-{translateStateName(lang, gstCheck.stateName)}
                       </>
                     ) : (
                       <>
                         <ShieldAlert className="w-3.5 h-3.5" />
-                        Check GSTIN
+                        {tr(lang, 'Check GSTIN', 'जीएसटीआईएन जाँचें')}
                       </>
                     )}
                   </span>
@@ -237,8 +235,8 @@ export const QuickPartyModal: React.FC<QuickPartyModalProps> = ({
             </div>
 
             <div>
-              <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                State
+              <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                {tr(lang, 'STATE', 'राज्य')}
               </label>
               <select
                 value={stateCode}
@@ -247,52 +245,52 @@ export const QuickPartyModal: React.FC<QuickPartyModalProps> = ({
               >
                 {INDIAN_STATES.map((st) => (
                   <option key={st.code} value={st.code}>
-                    {st.code} — {st.name}
+                    {st.code} — {lang === 'hi' ? st.nameHi : st.name}
                   </option>
                 ))}
               </select>
             </div>
             <div>
-              <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                Phone / WhatsApp
+              <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                {tr(lang, 'PHONE / WHATSAPP', 'फ़ोन / व्हाट्सएप')}
               </label>
               <input
                 type="text"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
-                placeholder="10-digit mobile"
+                placeholder={tr(lang, '10-digit mobile', '10-अंकीय मोबाइल')}
                 className="w-full h-[34px] px-2.5 border border-slate-300 rounded font-mono text-[12.5px]"
               />
             </div>
 
             <div>
-              <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                City / Town (Route)
+              <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                {tr(lang, 'CITY / TOWN (ROUTE)', 'शहर / कस्बा (मार्ग)')}
               </label>
               <input
                 type="text"
                 value={city}
                 onChange={(e) => setCity(e.target.value)}
-                placeholder="e.g. Jaipur"
+                placeholder={tr(lang, 'e.g. Jaipur', 'जैसे: जयपुर')}
                 className="w-full h-[34px] px-2.5 border border-slate-300 rounded text-[12.5px]"
               />
             </div>
             <div>
-              <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                Market Area / Mandi
+              <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                {tr(lang, 'MARKET AREA / MANDI', 'बाज़ार क्षेत्र / मंडी')}
               </label>
               <input
                 type="text"
                 value={area}
                 onChange={(e) => setArea(e.target.value)}
-                placeholder="e.g. Johari Bazar"
+                placeholder={tr(lang, 'e.g. Johari Bazar', 'जैसे: जौहरी बाज़ार')}
                 className="w-full h-[34px] px-2.5 border border-slate-300 rounded text-[12.5px]"
               />
             </div>
 
             <div>
-              <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                Credit Days (Default 15d)
+              <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                {tr(lang, 'CREDIT DAYS (DEFAULT 15)', 'उधार अवधि (दिन)')}
               </label>
               <input
                 type="number"
@@ -303,8 +301,8 @@ export const QuickPartyModal: React.FC<QuickPartyModalProps> = ({
               />
             </div>
             <div>
-              <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                Byaj Rate (%/Mo · Default 1.5%)
+              <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                {tr(lang, 'INTEREST RATE (%/MONTH)', 'ब्याज दर (%/माह)')}
               </label>
               <input
                 type="number"
@@ -317,8 +315,12 @@ export const QuickPartyModal: React.FC<QuickPartyModalProps> = ({
             </div>
 
             <div className="sm:col-span-2">
-              <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                Opening Balance ₹ (+ Lena / Receivable, − Dena / Payable)
+              <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                {tr(
+                  lang,
+                  'OPENING BALANCE ₹ (+ RECEIVABLE / LENA, − PAYABLE / DENA)',
+                  'प्रारंभिक शेष ₹ (+ लेना, − देना)'
+                )}
               </label>
               <input
                 type="number"
@@ -336,14 +338,16 @@ export const QuickPartyModal: React.FC<QuickPartyModalProps> = ({
               onClick={onClose}
               className="h-[34px] px-3 rounded border border-slate-300 bg-white hover:bg-slate-50 text-[12px] font-semibold text-slate-700"
             >
-              Cancel (Esc)
+              {t(lang, 'cancel')}
             </button>
             <button
               type="submit"
               disabled={saving || !name.trim()}
               className="h-[34px] px-4 rounded bg-[#0F172A] hover:bg-slate-800 disabled:opacity-50 text-white text-[12px] font-bold"
             >
-              {saving ? 'Saving…' : 'Save & Select Khata'}
+              {saving
+                ? tr(lang, 'Saving…', 'सहेजा जा रहा है…')
+                : tr(lang, 'Save & Select Khata', 'खाता सहेजें व चुनें')}
             </button>
           </div>
         </form>
@@ -446,16 +450,14 @@ export const QuickItemModal: React.FC<QuickItemModalProps> = ({
           <div className="flex items-center gap-2">
             <PackagePlus className="w-4 h-4 text-amber-400" />
             <h3 className="text-[13px] font-bold">
-              {lang === 'hi'
-                ? 'नया माल — Quick Item Master'
-                : 'Naya Maal — Quick Item Master'}
+              {tr(lang, 'New Item Master', 'नया माल / आइटम जोड़ें')}
             </h3>
           </div>
           <button
             type="button"
             onClick={onClose}
             className="text-slate-300 hover:text-white p-0.5 rounded"
-            aria-label="Close"
+            aria-label={t(lang, 'close')}
           >
             <X className="w-4 h-4" />
           </button>
@@ -469,8 +471,8 @@ export const QuickItemModal: React.FC<QuickItemModalProps> = ({
         >
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             <div className="col-span-2 sm:col-span-3">
-              <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                Item / Product Name *
+              <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                {tr(lang, 'ITEM / PRODUCT NAME *', 'माल / उत्पाद का नाम *')}
               </label>
               <input
                 ref={nameRef}
@@ -478,13 +480,13 @@ export const QuickItemModal: React.FC<QuickItemModalProps> = ({
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Basmati Rice 25kg Bag"
+                placeholder={tr(lang, 'e.g. Basmati Rice 25kg Bag', 'जैसे: बासमती चावल 25 किग्रा बोरी')}
                 className="w-full h-[34px] px-2.5 border border-slate-300 rounded text-[12.5px]"
               />
             </div>
             <div>
-              <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                HSN Code
+              <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                {tr(lang, 'HSN CODE', 'एचएसएन कोड')}
               </label>
               <input
                 type="text"
@@ -496,32 +498,32 @@ export const QuickItemModal: React.FC<QuickItemModalProps> = ({
             </div>
 
             <div>
-              <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                Primary Unit
+              <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                {tr(lang, 'PRIMARY UNIT', 'मुख्य इकाई')}
               </label>
               <input
                 type="text"
                 value={primaryUnit}
                 onChange={(e) => setPrimaryUnit(e.target.value)}
-                placeholder="CTN / BAG"
-                className="w-full h-[34px] px-2 border border-slate-300 rounded text-[12px] uppercase"
+                placeholder={tr(lang, 'CTN / BAG', 'बोरी / पेटी')}
+                className="w-full h-[34px] px-2 border border-slate-300 rounded text-[12px]"
               />
             </div>
             <div>
-              <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                Base / Sec Unit
+              <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                {tr(lang, 'BASE / SEC UNIT', 'छोटी इकाई')}
               </label>
               <input
                 type="text"
                 value={secondaryUnit}
                 onChange={(e) => setSecondaryUnit(e.target.value)}
-                placeholder="PCS / KG"
-                className="w-full h-[34px] px-2 border border-slate-300 rounded text-[12px] uppercase"
+                placeholder={tr(lang, 'PCS / KG', 'नग / किग्रा')}
+                className="w-full h-[34px] px-2 border border-slate-300 rounded text-[12px]"
               />
             </div>
             <div>
-              <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                1 Pri = ? Sec
+              <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                {tr(lang, '1 PRI = ? SEC', 'रूपांतरण अनुपात')}
               </label>
               <input
                 type="number"
@@ -533,8 +535,8 @@ export const QuickItemModal: React.FC<QuickItemModalProps> = ({
               />
             </div>
             <div>
-              <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                GST Slab %
+              <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                {tr(lang, 'GST SLAB %', 'जीएसटी दर %')}
               </label>
               <select
                 value={gstPercent}
@@ -550,8 +552,8 @@ export const QuickItemModal: React.FC<QuickItemModalProps> = ({
             </div>
 
             <div>
-              <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                Wholesale ₹
+              <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                {tr(lang, 'WHOLESALE ₹', 'थोक भाव ₹')}
               </label>
               <input
                 type="number"
@@ -562,8 +564,8 @@ export const QuickItemModal: React.FC<QuickItemModalProps> = ({
               />
             </div>
             <div>
-              <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                Semi-Whsl ₹
+              <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                {tr(lang, 'SEMI-WHSL ₹', 'अर्ध-थोक ₹')}
               </label>
               <input
                 type="number"
@@ -574,8 +576,8 @@ export const QuickItemModal: React.FC<QuickItemModalProps> = ({
               />
             </div>
             <div>
-              <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                Retail ₹
+              <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                {tr(lang, 'RETAIL ₹', 'खुदरा भाव ₹')}
               </label>
               <input
                 type="number"
@@ -586,8 +588,8 @@ export const QuickItemModal: React.FC<QuickItemModalProps> = ({
               />
             </div>
             <div>
-              <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                MRP ₹
+              <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                {tr(lang, 'MRP ₹', 'अधिकतम मूल्य ₹')}
               </label>
               <input
                 type="number"
@@ -599,8 +601,8 @@ export const QuickItemModal: React.FC<QuickItemModalProps> = ({
             </div>
 
             <div className="col-span-2">
-              <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                Purchase / Cost Price ₹
+              <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                {tr(lang, 'PURCHASE / COST PRICE ₹', 'खरीद / लागत मूल्य ₹')}
               </label>
               <input
                 type="number"
@@ -611,8 +613,8 @@ export const QuickItemModal: React.FC<QuickItemModalProps> = ({
               />
             </div>
             <div className="col-span-2">
-              <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">
-                Opening Stock ({secondaryUnit || 'Unit'})
+              <label className="block text-[10px] font-bold text-slate-600 mb-1">
+                {tr(lang, 'OPENING STOCK', 'प्रारंभिक स्टॉक')} ({translateUnit(lang, secondaryUnit)})
               </label>
               <input
                 type="number"
@@ -630,14 +632,16 @@ export const QuickItemModal: React.FC<QuickItemModalProps> = ({
               onClick={onClose}
               className="h-[34px] px-3 rounded border border-slate-300 bg-white hover:bg-slate-50 text-[12px] font-semibold text-slate-700"
             >
-              Cancel (Esc)
+              {t(lang, 'cancel')}
             </button>
             <button
               type="submit"
               disabled={saving || !name.trim()}
               className="h-[34px] px-4 rounded bg-[#0F172A] hover:bg-slate-800 disabled:opacity-50 text-white text-[12px] font-bold"
             >
-              {saving ? 'Saving…' : 'Save & Use Item'}
+              {saving
+                ? tr(lang, 'Saving…', 'सहेजा जा रहा है…')
+                : tr(lang, 'Save & Use Item', 'आइटम सहेजें व चुनें')}
             </button>
           </div>
         </form>

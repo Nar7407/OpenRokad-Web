@@ -1,7 +1,10 @@
 import React from 'react';
 import { BookOpen, HardDrive, KeyRound, ShieldCheck } from 'lucide-react';
+import type { Language } from '../types/models';
+import { tr } from '../i18n/translations';
 
 interface SignedOutWelcomeModalProps {
+  lang?: Language;
   isSupabaseConfigured: boolean;
   isSigningIn: boolean;
   authError: string;
@@ -10,13 +13,8 @@ interface SignedOutWelcomeModalProps {
   onOpenShopChoice: () => void;
 }
 
-/**
- * Onboarding State 1: SIGNED_OUT
- * Shown on initial unauthenticated launch instead of opening Company Setup.
- * Lets users sign in with their personal @gmail.com account or continue immediately
- * in 100% offline local Dexie.js mode straight to Rokad Panna.
- */
 export const SignedOutWelcomeModal: React.FC<SignedOutWelcomeModalProps> = ({
+  lang = 'en',
   isSupabaseConfigured,
   isSigningIn,
   authError,
@@ -39,21 +37,33 @@ export const SignedOutWelcomeModal: React.FC<SignedOutWelcomeModalProps> = ({
             <BookOpen className="w-4 h-4 text-amber-400 shrink-0" />
             <div>
               <h1 id="signed-out-welcome-title" className="text-sm font-bold tracking-tight">
-                KhataPanna — Open Rokad Ledger
+                {tr(lang, 'KhataPanna — Open Rokad Ledger', 'खाता पन्ना — ओपन रोकड़ बही-खाता')}
               </h1>
               <div className="text-[10.5px] text-slate-300">
-                Offline-First Indian Accounting, GST Billing &amp; Live Shop Sync
+                {tr(
+                  lang,
+                  'Offline-First Indian Accounting, GST Billing & Live Shop Sync',
+                  'ऑफ़लाइन भारतीय बही-खाता, जीएसटी बिलिंग और लाइव दुकान सिंक'
+                )}
               </div>
             </div>
           </div>
           <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-emerald-300">
-            ₹0.00 Clean
+            {tr(lang, '₹0.00 Clean', '₹0.00 स्वच्छ')}
           </span>
         </div>
 
         <div className="p-4 space-y-3 text-xs">
           <p className="text-slate-600 leading-relaxed">
-            Sign in with your personal <strong className="text-slate-900">@gmail.com</strong> account to create your shop or join an existing shop with your Owner&apos;s 6-character code, or start working right away in offline local mode.
+            {lang === 'hi' ? (
+              <>
+                अपनी दुकान बनाने या मालिक के 6-अक्षर आमंत्रण कोड से जुड़ने के लिए अपने निजी <strong className="text-slate-900">गूगल खाते</strong> से साइन-इन करें, या सीधे ऑफ़लाइन स्थानीय मोड में कार्य शुरू करें।
+              </>
+            ) : (
+              <>
+                Sign in with your personal <strong className="text-slate-900">@gmail.com</strong> account to create your shop or join an existing shop with your Owner&apos;s 6-character code, or start working right away in offline local mode.
+              </>
+            )}
           </p>
 
           {/* Primary Action: Sign in with Google */}
@@ -81,7 +91,11 @@ export const SignedOutWelcomeModal: React.FC<SignedOutWelcomeModalProps> = ({
                 d="M12 4.76c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0 7.31 0 3.25 2.7 1.28 6.64l3.97 3.09c.95-2.85 3.61-4.97 6.75-4.97z"
               />
             </svg>
-            <span>{isSigningIn ? 'Redirecting to Google...' : 'Sign in with Google'}</span>
+            <span>
+              {isSigningIn
+                ? tr(lang, 'Redirecting to Google...', 'गूगल साइन-इन पर जा रहे हैं...')
+                : tr(lang, 'Sign in with Google', 'गूगल साइन-इन')}
+            </span>
           </button>
 
           {/* Secondary Action: Continue in Offline Local Mode */}
@@ -91,16 +105,18 @@ export const SignedOutWelcomeModal: React.FC<SignedOutWelcomeModalProps> = ({
             className="w-full h-[36px] px-3 rounded bg-[#0F172A] hover:bg-slate-800 text-white font-semibold text-xs flex items-center justify-center gap-2"
           >
             <HardDrive className="w-3.5 h-3.5 text-amber-400" />
-            <span>Continue in Offline Local Mode</span>
+            <span>{tr(lang, 'Continue in Offline Local Mode', 'ऑफ़लाइन स्थानीय मोड में जारी रखें')}</span>
           </button>
 
           {!isSupabaseConfigured && (
             <div className="px-2.5 py-2 rounded bg-slate-50 border border-[#CBD5E1] text-slate-600 text-[11px] flex items-start gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5 text-[#047857] shrink-0 mt-0.5" />
               <span>
-                Local IndexedDB (Dexie.js) works 100% offline with zero setup. Configure{' '}
-                <code className="font-mono text-[10px]">VITE_SUPABASE_URL</code> &amp;{' '}
-                <code className="font-mono text-[10px]">VITE_SUPABASE_ANON_KEY</code> when ready for multi-device cloud sync.
+                {tr(
+                  lang,
+                  'Local database works 100% offline with zero setup. Configure cloud sync environment keys when ready for multi-device sync.',
+                  'स्थानीय डेटाबेस बिना किसी सेटअप के 100% ऑफ़लाइन चलता है। बहु-उपकरण क्लाउड सिंक के लिए बाद में क्लाउड सेटिंग्स जोड़ सकते हैं।'
+                )}
               </span>
             </div>
           )}
@@ -112,14 +128,16 @@ export const SignedOutWelcomeModal: React.FC<SignedOutWelcomeModalProps> = ({
           )}
 
           <div className="pt-1 border-t border-slate-200 flex items-center justify-between text-[11px]">
-            <span className="text-slate-500">Joining or setting up a shop now?</span>
+            <span className="text-slate-500">
+              {tr(lang, 'Joining or setting up a shop now?', 'क्या अभी दुकान बनानी या जुड़नी है?')}
+            </span>
             <button
               type="button"
               onClick={onOpenShopChoice}
               className="font-semibold text-[#047857] hover:underline inline-flex items-center gap-1"
             >
               <KeyRound className="w-3 h-3" />
-              <span>Create / Join Shop</span>
+              <span>{tr(lang, 'Create / Join Shop', 'दुकान बनाएँ / जुड़ें')}</span>
             </button>
           </div>
         </div>

@@ -36,13 +36,18 @@ export function buildTalpatiMarka(
 /**
  * Builds a concise Hold Bill tab label showing customer short name and item count.
  */
-export function buildHoldBillLabel(cart: Pick<HoldBillCart, 'slotIndex' | 'partyName' | 'rows'>): string {
+export function buildHoldBillLabel(
+  cart: Pick<HoldBillCart, 'slotIndex' | 'partyName' | 'rows'>,
+  lang: Language = 'en'
+): string {
   const baseName = (cart.partyName || '').trim();
   const shortParty = baseName
     ? baseName.length > 16
       ? `${baseName.slice(0, 15)}…`
       : baseName
-    : `Customer #${cart.slotIndex + 1}`;
+    : lang === 'hi'
+      ? `ग्राहक #${cart.slotIndex + 1}`
+      : `Customer #${cart.slotIndex + 1}`;
   const itemCount = cart.rows.filter((r) => Boolean(r.itemId)).length;
   return itemCount > 0 ? `${shortParty} (${itemCount})` : shortParty;
 }
@@ -106,7 +111,7 @@ export function buildTakadaFardiWhatsAppSummary(
   const totalDue = receivables.reduce((s, r) => s + r.netPending, 0);
 
   if (lang === 'hi') {
-    const header = `*${firmName || 'Open Rokad'} — तकादा फरदी (बाकी लेना सूची)*\nदिनांक: ${asOfDate}\nकुल बाकी लेना: ${formatINR(totalDue)} (${receivables.length} पार्टी)\n`;
+    const header = `*${firmName || 'ओपन रोकड़'} — तकादा फरदी (बाकी लेना सूची)*\nदिनांक: ${asOfDate}\nकुल बाकी लेना: ${formatINR(totalDue)} (${receivables.length} पार्टी)\n`;
     const body = receivables
       .slice(0, 25)
       .map((r, idx) => {

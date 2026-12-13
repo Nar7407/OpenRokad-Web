@@ -1726,6 +1726,662 @@ test('Ezy Rokad Gold & Kachchi Mandi Parity: Vikray Parchi, Mandi Tax/Brokerage,
   assert.equal(ewayJson.billLists[0].vehicleNo, 'RJ14GA1234');
 });
 
+test('18. Strict Hindi Localization: pure Devanagari dictionary, helpers, RBAC labels & diagnostics', async () => {
+  const {
+    DICT,
+    formatFinancialYear,
+    translatePaymentMode,
+    translateRoleName,
+    translateFirmName,
+    translateStateName,
+    translateUnit,
+    translateSystemAccount,
+    INDIAN_STATES,
+  } = await import('../i18n/translations');
+  const { SHOP_ROLE_LABELS } = await import('./rbac');
+  const { buildHoldBillLabel } = await import('./ezyParity');
+  const { runSmartMistakeFinder } = await import('./erpEngines');
+
+  // 1. Every key in DICT.en must exist in DICT.hi and contain ZERO 2+ letter Latin words
+  const enKeys = Object.keys(DICT.en) as Array<keyof typeof DICT.en>;
+  const latinViolations: string[] = [];
+  for (const key of enKeys) {
+    const hiVal = DICT.hi[key];
+    assert.ok(typeof hiVal === 'string' && hiVal.trim().length > 0, `Missing Hindi translation for key: ${key}`);
+    if (/[A-Za-z]{2,}/.test(hiVal)) {
+      latinViolations.push(`${key}: "${hiVal}"`);
+    }
+  }
+  assert.deepEqual(latinViolations, [], `Stray Latin characters found in DICT.hi: ${latinViolations.join(', ')}`);
+
+  // 2. Every Indian state must have a pure Devanagari nameHi
+  for (const st of INDIAN_STATES) {
+    assert.ok(st.nameHi && !/[A-Za-z]{2,}/.test(st.nameHi), `Invalid state Hindi name for ${st.name}: ${st.nameHi}`);
+  }
+
+  // 3. Financial year & payment modes & role labels
+  assert.equal(formatFinancialYear('hi', 'FY 2025-26'), 'वित्तीय वर्ष 2025-26');
+  assert.equal(formatFinancialYear('en', 'FY 2025-26'), 'FY 2025-26');
+  assert.equal(translatePaymentMode('hi', 'cash'), 'नकद');
+  assert.equal(translatePaymentMode('hi', 'credit'), 'उधार');
+  assert.equal(translatePaymentMode('hi', 'upi'), 'यूपीआई');
+  assert.equal(translatePaymentMode('hi', 'bank'), 'बैंक');
+
+  for (const roleKey of ['OWNER', 'MANAGER', 'ACCOUNTANT', 'COUNTER_OPERATOR'] as const) {
+    assert.ok(!/[A-Za-z]{2,}/.test(SHOP_ROLE_LABELS[roleKey].hi), `Latin in SHOP_ROLE_LABELS.${roleKey}.hi`);
+    assert.ok(!/[A-Za-z]{2,}/.test(translateRoleName('hi', roleKey)), `Latin in translateRoleName(${roleKey})`);
+  }
+
+  // 4. Firm name, unit, state, and system account translation
+  assert.equal(translateFirmName('hi', 'My Shop'), 'मेरा व्यवसाय');
+  assert.equal(translateStateName('hi', 'Rajasthan'), 'राजस्थान');
+  assert.equal(translateUnit('hi', 'Kg'), 'किग्रा');
+  assert.equal(translateUnit('hi', 'Bag'), 'बोरी');
+  assert.equal(translateSystemAccount('hi', '__sys_cash_sale__'), 'नकद बिक्री / सीधी आवक');
+  assert.equal(translateSystemAccount('hi', '__sys_shop_exp__'), 'दुकान खर्च / सीधा भुगतान');
+
+  // 5. Hold bill label in Hindi has no English
+  const holdLabelHi = buildHoldBillLabel({ slotIndex: 2, partyName: '', rows: [] }, 'hi');
+  assert.ok(holdLabelHi.includes('ग्राहक'), `Expected Hindi hold bill label, got: ${holdLabelHi}`);
+  assert.ok(!/[A-Za-z]{2,}/.test(holdLabelHi), `Latin found in Hindi hold bill label: ${holdLabelHi}`);
+
+  // 6. Smart Mistake Finder produces pure Devanagari titles/details in hi mode
+  const diagHi = runSmartMistakeFinder(
+    {
+      id: 'default',
+      activeFirmId: 'f1',
+      firms: [],
+      firmName: 'My Business',
+      firmNameHi: 'मेरा व्यवसाय',
+      tagline: '',
+      gstin: '',
+      stateCode: '08',
+      stateName: 'Rajasthan',
+      address: '',
+      phone: '',
+      upiId: '',
+      upiPayeeName: '',
+      financialYear: 'FY 2025-26',
+      openingCashBalance: 0,
+      openingBankBalance: 0,
+      salePrefix: 'S/',
+      purchasePrefix: 'P/',
+      estimatePrefix: 'E/',
+      challanPrefix: 'C/',
+      language: 'hi',
+      notation: 'mahajani',
+      freezeDate: '',
+      activeUserId: 'u1',
+      users: [],
+      requirePinLock: false,
+      deviceId: 'DEV1',
+      syncConfig: { provider: 'none', endpointUrl: '', apiKeyOrToken: '', lanPeerUrl: '', lastSyncedAt: null, autoBackupOnExit: false },
+      updated_at: 1000,
+    },
+    [],
+    [],
+    [],
+    [],
+    {},
+    false,
+    { closingCashToday: -250, openUchantiCount: 1, openUchantiTotal: 500, lang: 'hi' }
+  );
+  assert.equal(diagHi.length, 3);
+  for (const d of diagHi) {
+    assert.ok(!/[A-Za-z]{2,}/.test(d.title), `Latin found in Hindi diagnostic title: ${d.title}`);
+    assert.ok(!/[A-Za-z]{2,}/.test(d.detail), `Latin found in Hindi diagnostic detail: ${d.detail}`);
+  }
+});
+
+test('19. Staff Hajri attendance summary & Mistake Finder (Negative Cash Days, Zero-Rate Bills, Duplicate Bill Nos)', async () => {
+  const { computeMonthlyHajriSummary, runSmartMistakeFinder } = await import('./erpEngines');
+
+  // 1. Monthly Hajri summary counts P (1), H (0.5), A (0) strictly within target YYYY-MM
+  const hajri = computeMonthlyHajriSummary(
+    {
+      '2026-12-01': 'P',
+      '2026-12-02': 'P',
+      '2026-12-03': 'H',
+      '2026-12-04': 'A',
+      '2026-12-05': 'H',
+      '2026-11-30': 'P', // Different month must be excluded
+    },
+    '2026-12'
+  );
+  assert.equal(hajri.presentDays, 2);
+  assert.equal(hajri.halfDays, 2);
+  assert.equal(hajri.absentDays, 1);
+  assert.equal(hajri.effectiveDays, 3);
+
+  // 2. Mistake Finder detects Negative Cash Day, Zero-Rate Bill, and Duplicate Bill Number
+  const baseSettings: CompanySettings = {
+    id: 'default',
+    activeFirmId: 'f1',
+    firms: [],
+    firmName: 'Test Firm',
+    firmNameHi: 'टेस्ट फर्म',
+    tagline: '',
+    gstin: '',
+    stateCode: '08',
+    stateName: 'Rajasthan',
+    address: '',
+    phone: '',
+    upiId: '',
+    upiPayeeName: '',
+    financialYear: 'FY 2026-27',
+    openingCashBalance: 1000,
+    openingBankBalance: 0,
+    salePrefix: 'S/',
+    purchasePrefix: 'P/',
+    estimatePrefix: 'E/',
+    challanPrefix: 'C/',
+    language: 'en',
+    notation: 'mahajani',
+    freezeDate: '',
+    activeUserId: 'u1',
+    users: [],
+    requirePinLock: false,
+    deviceId: 'DEV1',
+    syncConfig: { provider: 'none', endpointUrl: '', apiKeyOrToken: '', lanPeerUrl: '', lastSyncedAt: null, autoBackupOnExit: false },
+    updated_at: 1000,
+  };
+
+  const zeroAndDupInvoices: Invoice[] = [
+    {
+      id: 'inv_1',
+      invoiceNo: 'INV/101',
+      type: 'sale',
+      date: '2026-12-10',
+      partyId: 'sys_cash',
+      partyName: 'Cash Customer',
+      partyNameHi: 'नकद ग्राहक',
+      partyGstin: '',
+      partyStateCode: '08',
+      isInterState: false,
+      priceTier: 'wholesale',
+      paymentMode: 'credit',
+      amountReceived: 0,
+      cashTendered: 0,
+      cashChange: 0,
+      lines: [
+        {
+          lineId: 'l1',
+          itemId: 'i1',
+          itemName: 'Sugar',
+          itemNameHi: 'चीनी',
+          hsnCode: '1701',
+          godownId: 'g1',
+          isReturn: false,
+          qtyInput: '10',
+          piecesCount: 1,
+          unitUsed: 'primary',
+          unitLabel: 'Bag',
+          netQty: 10,
+          baseUnitDelta: 10,
+          rate: 0, // Zero-rate mistake!
+          taxMode: 'exclusive',
+          discountExpr: '',
+          gstPercent: 5,
+          cessPercent: 0,
+          grossAmount: 0,
+          discountAmount: 0,
+          taxableValue: 0,
+          cgstAmount: 0,
+          sgstAmount: 0,
+          igstAmount: 0,
+          cessAmount: 0,
+          lineTotal: 0,
+        },
+      ],
+      addLess: { freight: 0, hamali: 0, packing: 0, autoRoundOff: false, roundOffAmount: 0 },
+      subTotalTaxable: 0,
+      totalDiscount: 0,
+      totalCgst: 0,
+      totalSgst: 0,
+      totalIgst: 0,
+      totalCess: 0,
+      grandTotal: 0,
+      notes: '',
+      createdAt: 1000,
+      updated_at: 1000,
+    },
+    {
+      id: 'inv_2',
+      invoiceNo: 'INV/101', // Duplicate bill number!
+      type: 'sale',
+      date: '2026-12-11',
+      partyId: 'sys_cash',
+      partyName: 'Cash Customer',
+      partyNameHi: 'नकद ग्राहक',
+      partyGstin: '',
+      partyStateCode: '08',
+      isInterState: false,
+      priceTier: 'wholesale',
+      paymentMode: 'credit',
+      amountReceived: 0,
+      cashTendered: 0,
+      cashChange: 0,
+      lines: [
+        {
+          lineId: 'l2',
+          itemId: 'i1',
+          itemName: 'Sugar',
+          itemNameHi: 'चीनी',
+          hsnCode: '1701',
+          godownId: 'g1',
+          isReturn: false,
+          qtyInput: '2',
+          piecesCount: 1,
+          unitUsed: 'primary',
+          unitLabel: 'Bag',
+          netQty: 2,
+          baseUnitDelta: 2,
+          rate: 500,
+          taxMode: 'exclusive',
+          discountExpr: '',
+          gstPercent: 5,
+          cessPercent: 0,
+          grossAmount: 1000,
+          discountAmount: 0,
+          taxableValue: 1000,
+          cgstAmount: 25,
+          sgstAmount: 25,
+          igstAmount: 0,
+          cessAmount: 0,
+          lineTotal: 1050,
+        },
+      ],
+      addLess: { freight: 0, hamali: 0, packing: 0, autoRoundOff: false, roundOffAmount: 0 },
+      subTotalTaxable: 1000,
+      totalDiscount: 0,
+      totalCgst: 25,
+      totalSgst: 25,
+      totalIgst: 0,
+      totalCess: 0,
+      grandTotal: 1050,
+      notes: '',
+      createdAt: 2000,
+      updated_at: 2000,
+    },
+  ];
+
+  const negDayRokad: RokadEntry[] = [
+    {
+      id: 'rk_1',
+      voucherNo: 'NV/01',
+      date: '2026-12-09',
+      side: 'naam',
+      partyId: 'sys_exp',
+      partyName: 'Shop Expense',
+      partyNameHi: 'दुकान खर्च',
+      paymentChannel: 'cash',
+      cashAmount: 2500, // Exceeds 1000 opening cash -> -1500 negative cash day
+      discountAmount: 0,
+      interestOrExpenseAmount: 0,
+      interestExpenseLabel: '',
+      narration: 'Rent',
+      updated_at: 1000,
+    },
+  ];
+
+  const badGstItem: InventoryItem = {
+    ...sampleTextileItem,
+    id: 'itm_bad_gst',
+    name: 'Loose Spice',
+    nameHi: 'खुला मसाला',
+    hsnCode: '0910',
+    gstPercent: 7, // Non-standard GST rate
+    taxSlabs: undefined,
+  };
+
+  const enIssues = runSmartMistakeFinder(baseSettings, [], [badGstItem], zeroAndDupInvoices, negDayRokad, {}, true, { lang: 'en' });
+  assert.ok(enIssues.some((i) => i.id === 'diag_zero_rate_inv_1'), 'Expected Zero-Rate Bill issue');
+  assert.ok(enIssues.some((i) => i.id === 'diag_dup_bill_inv_2'), 'Expected Duplicate Bill Number issue');
+  assert.ok(enIssues.some((i) => i.id === 'diag_neg_cash_day_2026-12-09'), 'Expected Negative Cash Day issue');
+  assert.ok(enIssues.some((i) => i.id === 'diag_gst_rate_itm_bad_gst'), 'Expected Unmapped GST Rate issue');
+
+  const hiIssues = runSmartMistakeFinder(baseSettings, [], [badGstItem], zeroAndDupInvoices, negDayRokad, {}, true, { lang: 'hi' });
+  const hiZero = hiIssues.find((i) => i.id === 'diag_zero_rate_inv_1');
+  const hiDup = hiIssues.find((i) => i.id === 'diag_dup_bill_inv_2');
+  const hiNegDay = hiIssues.find((i) => i.id === 'diag_neg_cash_day_2026-12-09');
+  const hiBadGst = hiIssues.find((i) => i.id === 'diag_gst_rate_itm_bad_gst');
+  assert.ok(hiZero && hiDup && hiNegDay && hiBadGst, 'Expected all 4 issues in Hindi mode');
+  assert.ok(!/[A-Za-z]{2,}/.test(hiNegDay!.title) && !/[A-Za-z]{2,}/.test(hiNegDay!.detail), 'Pure Hindi required for negative cash day');
+  assert.ok(!/[A-Za-z]{2,}/.test(hiZero!.detail), 'Pure Hindi required for zero-rate detail');
+  assert.ok(!/[A-Za-z]{2,}/.test(hiBadGst!.title) && !/[A-Za-z]{2,}/.test(hiBadGst!.detail), 'Pure Hindi required for unmapped GST rate');
+});
+
+test('20. Footwear Retail & Wholesale Mode: Size Matrix, Carton Ratio, GST Slab (<=1000 @ 5% / >1000 @ 18%), Shoe-Box Barcode, Size Exchange & Pure Hindi', async () => {
+  const {
+    FOOTWEAR_GST_SLABS,
+    applySizeStockChanges,
+    buildShoeBoxBarcode,
+    formatSizeBreakdownSummary,
+    getSortedSizesForItem,
+    isFootwearItem,
+    matchFootwearScanCode,
+    parseSizeRatioExpression,
+    sumSizeStock,
+    translateFootwearGroup,
+  } = await import('./footwearEngine');
+  const { DICT, translateUnit } = await import('../i18n/translations');
+
+  // 1. Carton set-run ratio parser (2 cartons x 6:2, 7:3, 8:4, 9:2, 10:1 = 24 pairs)
+  const parsed = parseSizeRatioExpression('6:2, 7:3, 8:4, 9:2, 10:1', 2);
+  assert.equal(parsed.isValid, true);
+  assert.equal(parsed.pairsPerCarton, 12);
+  assert.equal(parsed.totalPairs, 24);
+  assert.deepEqual(parsed.totalBySize, { '6': 4, '7': 6, '8': 8, '9': 4, '10': 2 });
+  assert.equal(formatSizeBreakdownSummary(parsed.totalBySize), '6:4, 7:6, 8:8, 9:4, 10:2');
+
+  // 2. Footwear item definition & size stock sum
+  const shoeItem: InventoryItem = {
+    id: 'itm_fw_vkc',
+    name: 'VKC Pride PU Sandal',
+    nameHi: 'वीकेसी प्राइड सैंडल',
+    barcode: '890400118',
+    hsnCode: '6402',
+    category: 'Footwear',
+    itemGroup: 'Footwear',
+    primaryUnit: 'CTN',
+    secondaryUnit: 'PAIR',
+    conversionFactor: 12,
+    mrp: 1299,
+    wholesaleRate: 850,
+    retailRate: 999,
+    costPrice: 700,
+    marginPercent: 20,
+    gstPercent: 5,
+    cessPercent: 0,
+    reorderLevel: 5,
+    openingStock: 12,
+    godownStock: { gdw_main: 12 },
+    batches: [],
+    variants: [],
+    brand: 'VKC Pride',
+    articleNo: 'VKC-118',
+    color: 'Black',
+    footwearGroup: 'Gents',
+    pairsPerCarton: 12,
+    footwearGstSlab: true,
+    sizeStock: { '6': 2, '7': 3, '8': 4, '9': 2, '10': 1 },
+    updated_at: 1000,
+  };
+  assert.equal(isFootwearItem(shoeItem), true);
+  assert.equal(sumSizeStock(shoeItem.sizeStock), 12);
+  assert.deepEqual(getSortedSizesForItem(shoeItem), ['6', '7', '8', '9', '10']);
+
+  // 3. Footwear GST Slab auto-switch: <= ₹1000 -> 5%, > ₹1000 -> 18%, plus manual override
+  assert.equal(FOOTWEAR_GST_SLABS.length, 2);
+  const lowSlabLine = calculateInvoiceLine({
+    lineId: 'fw_l1',
+    item: shoeItem,
+    godownId: 'gdw_main',
+    footwearSize: '8',
+    isReturn: false,
+    qtyInput: '1',
+    unitUsed: 'secondary',
+    rate: 999,
+    taxMode: 'exclusive',
+    discountExpr: '',
+    isInterState: false,
+  });
+  assert.equal(lowSlabLine.gstPercent, 5);
+  assert.equal(lowSlabLine.footwearSize, '8');
+  assert.equal(lowSlabLine.baseUnitDelta, 1);
+
+  const highSlabLine = calculateInvoiceLine({
+    lineId: 'fw_l2',
+    item: shoeItem,
+    godownId: 'gdw_main',
+    footwearSize: '9',
+    isReturn: false,
+    qtyInput: '1',
+    unitUsed: 'secondary',
+    rate: 1200,
+    taxMode: 'exclusive',
+    discountExpr: '',
+    isInterState: false,
+  });
+  assert.equal(highSlabLine.gstPercent, 18);
+  assert.equal(highSlabLine.lineTotal, 1416);
+
+  const manualOverrideLine = calculateInvoiceLine({
+    lineId: 'fw_l3',
+    item: shoeItem,
+    godownId: 'gdw_main',
+    footwearSize: '9',
+    isReturn: false,
+    qtyInput: '1',
+    unitUsed: 'secondary',
+    rate: 1200,
+    taxMode: 'exclusive',
+    discountExpr: '',
+    isInterState: false,
+    overrideGstPercent: 12,
+  });
+  assert.equal(manualOverrideLine.gstPercent, 12);
+
+  // 4. Atomic size stock changes: Carton purchase (+24) -> Same-bill Size Exchange (+1 Size 8 returned, -1 Size 9 issued)
+  const afterPurchase = applySizeStockChanges(shoeItem.sizeStock, parsed.totalBySize);
+  assert.equal(afterPurchase['8'], 12); // 4 + 8
+  assert.equal(afterPurchase['9'], 6); // 2 + 4
+  assert.equal(sumSizeStock(afterPurchase), 36);
+
+  const afterExchange = applySizeStockChanges(afterPurchase, { '8': 1, '9': -1 });
+  assert.equal(afterExchange['8'], 13);
+  assert.equal(afterExchange['9'], 5);
+  assert.equal(sumSizeStock(afterExchange), 36); // Net pairs unchanged
+
+  // 5. Shoe-box Code128 barcode generation & scan code matching
+  assert.equal(buildShoeBoxBarcode(shoeItem, '8'), 'VKC-118-8');
+  const scanWithSize = matchFootwearScanCode('VKC-118-8', [shoeItem]);
+  assert.ok(scanWithSize);
+  assert.equal(scanWithSize!.item.id, 'itm_fw_vkc');
+  assert.equal(scanWithSize!.matchedSize, '8');
+
+  const scanByBrand = matchFootwearScanCode('VKC Pride', [shoeItem]);
+  assert.ok(scanByBrand);
+  assert.equal(scanByBrand!.item.id, 'itm_fw_vkc');
+  assert.equal(scanByBrand!.matchedSize, undefined);
+
+  // 6. Pure Devanagari Hindi footwear vocabulary check (zero stray Latin letters)
+  const fwKeys = [
+    'fwArticleNo',
+    'fwBrand',
+    'fwColor',
+    'fwSize',
+    'fwPair',
+    'fwPairs',
+    'fwCartonPetti',
+    'fwSizeExchange',
+    'fwSizeMatrix',
+    'fwGstSlab',
+    'fwShoeBoxSticker',
+    'fwGents',
+    'fwLadies',
+    'fwKids',
+    'fwGeneral',
+    'fwOut',
+  ] as const;
+  for (const key of fwKeys) {
+    assert.ok(!/[A-Za-z]/.test(DICT.hi[key]), `Expected pure Hindi for ${key}, got "${DICT.hi[key]}"`);
+  }
+  assert.equal(translateUnit('hi', 'PAIR'), 'जोड़ी');
+  assert.equal(translateUnit('hi', 'CTN'), 'पेटी');
+  assert.equal(translateFootwearGroup('hi', 'Gents'), 'जेंट्स');
+  assert.equal(translateFootwearGroup('hi', 'Ladies'), 'लेडीज');
+  assert.equal(translateFootwearGroup('hi', 'Kids'), 'किड्स');
+});
+
+test('Sync Queue Inspector: unified pending/failed deduplication, banner states, chronological formatting & pure Hindi labels', async () => {
+  const {
+    formatQueuedEventSummary,
+    mergeQueuedSyncItems,
+    resolveQueueBannerState,
+  } = await import('./syncQueueHelper');
+  const { DICT } = await import('../i18n/translations');
+
+  // 1. Banner state resolution
+  assert.equal(resolveQueueBannerState({ isSignedIn: false, isOnline: true, queuedCount: 4 }), 'signed_out');
+  assert.equal(resolveQueueBannerState({ isSignedIn: true, isOnline: false, queuedCount: 2 }), 'offline');
+  assert.equal(resolveQueueBannerState({ isSignedIn: true, isOnline: true, queuedCount: 3 }), 'ready');
+  assert.equal(resolveQueueBannerState({ isSignedIn: true, isOnline: true, queuedCount: 0 }), 'empty');
+
+  // 2. Unified deduplication across sync_events + sync_outbox (ignoring synced rows, preserving failed error, chronological sort)
+  const syncEvents: import('../types/models').SyncEnvelope[] = [
+    {
+      id: 'invoice:inv_1',
+      entity_type: 'invoice',
+      entity_id: 'inv_1',
+      updated_at: 1765630000000,
+      device_id: 'DEV-1',
+      is_deleted: false,
+      sync_status: 'pending',
+      payload: {
+        id: 'inv_1',
+        invoiceNo: 'OWN-0001',
+        type: 'sale',
+        partyName: 'Ramesh Footwear',
+        partyNameHi: 'रमेश फुटवियर',
+        grandTotal: 4250,
+      },
+    },
+    {
+      id: 'party:pty_synced',
+      entity_type: 'party',
+      entity_id: 'pty_synced',
+      updated_at: 1765629000000,
+      device_id: 'DEV-1',
+      is_deleted: false,
+      sync_status: 'synced',
+      payload: { id: 'pty_synced', name: 'Already Synced' },
+    },
+  ];
+
+  const outboxRecords: import('../types/models').SyncOutboxRecord[] = [
+    {
+      id: 'out_1',
+      entity_type: 'invoice',
+      entity_id: 'inv_1',
+      updated_at: 1765630000500,
+      device_id: 'DEV-1',
+      user_id: '',
+      is_deleted: false,
+      sync_status: 'pending',
+      payload: {
+        id: 'inv_1',
+        invoiceNo: 'OWN-0001',
+        type: 'sale',
+        partyName: 'Ramesh Footwear',
+        partyNameHi: 'रमेश फुटवियर',
+        grandTotal: 4500,
+      },
+    },
+    {
+      id: 'out_2',
+      entity_type: 'rokad',
+      entity_id: 'rkd_1',
+      updated_at: 1765629500000, // Earlier than invoice -> must sort first!
+      device_id: 'DEV-1',
+      user_id: '',
+      is_deleted: false,
+      sync_status: 'failed',
+      last_error: 'RLS policy rejected write',
+      payload: {
+        id: 'rkd_1',
+        voucherNo: 'OWN-RKD-09',
+        side: 'jama',
+        partyName: 'Cash Customer',
+        partyNameHi: 'नकद ग्राहक',
+        cashAmount: 1800,
+      },
+    },
+    {
+      id: 'out_3',
+      entity_type: 'item',
+      entity_id: 'itm_fw_1',
+      updated_at: 1765630500000,
+      device_id: 'DEV-1',
+      user_id: '',
+      is_deleted: false,
+      sync_status: 'pending',
+      payload: {
+        id: 'itm_fw_1',
+        articleNo: 'VKC-118',
+        brand: 'VKC Pride',
+        name: 'Gents Sandal',
+        nameHi: 'जेंट्स सैंडल',
+        retailRate: 699,
+      },
+    },
+  ];
+
+  const merged = mergeQueuedSyncItems(syncEvents, outboxRecords);
+  assert.equal(merged.length, 3);
+  // Strict chronological ascending order
+  assert.equal(merged[0].envelopeId, 'rokad:rkd_1');
+  assert.equal(merged[0].sync_status, 'failed');
+  assert.equal(merged[0].last_error, 'RLS policy rejected write');
+  assert.equal(merged[1].envelopeId, 'invoice:inv_1');
+  assert.deepEqual(merged[1].outboxIds, ['out_1']);
+  assert.equal(merged[2].envelopeId, 'item:itm_fw_1');
+
+  // 3. EN & HI formatted summary checks
+  const rkdEn = formatQueuedEventSummary(merged[0], 'en');
+  assert.equal(rkdEn.voucherOrId, 'OWN-RKD-09');
+  assert.equal(rkdEn.typeLabel, 'Rokad Jama');
+  assert.equal(rkdEn.amount, 1800);
+  assert.equal(rkdEn.status, 'failed');
+
+  const invEn = formatQueuedEventSummary(merged[1], 'en');
+  assert.equal(invEn.voucherOrId, 'OWN-0001');
+  assert.equal(invEn.typeLabel, 'Sales Bill');
+  assert.equal(invEn.detailsLabel, 'Ramesh Footwear');
+  assert.equal(invEn.amount, 4500);
+
+  const invHi = formatQueuedEventSummary(merged[1], 'hi');
+  assert.equal(invHi.typeLabel, 'बिक्री बिल');
+  assert.equal(invHi.detailsLabel, 'रमेश फुटवियर');
+  assert.ok(!/[A-Za-z]/.test(invHi.typeLabel));
+
+  const itmHi = formatQueuedEventSummary(merged[2], 'hi');
+  assert.equal(itmHi.voucherOrId, 'VKC-118');
+  assert.equal(itmHi.typeLabel, 'स्टॉक आइटम');
+  assert.equal(itmHi.amount, 699);
+  assert.ok(!/[A-Za-z]/.test(itmHi.typeLabel));
+
+  // 4. All new sync queue Hindi dictionary keys have zero Latin letters
+  const queueHiKeys = [
+    'syncQueueTitle',
+    'syncQueueSubtitle',
+    'syncQueueEmpty',
+    'syncAllNow',
+    'syncBannerOffline',
+    'syncBannerReady',
+    'syncBannerSynced',
+    'colVoucherId',
+    'colType',
+    'colDetailsAmount',
+    'colCreatedTime',
+    'colStatusActions',
+    'statusPending',
+    'statusError',
+    'viewJson',
+    'hideJson',
+    'copyJson',
+    'copiedJson',
+    'deleteQueuedConfirm',
+    'openSyncSettingsLink',
+    'deletedTag',
+  ] as const;
+  for (const key of queueHiKeys) {
+    assert.ok(!/[A-Za-z]/.test(DICT.hi[key]), `Expected pure Hindi for ${key}, got "${DICT.hi[key]}"`);
+  }
+});
+
+
+
 
 
 

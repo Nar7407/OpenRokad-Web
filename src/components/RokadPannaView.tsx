@@ -9,6 +9,7 @@ import {
   Pencil,
   Plus,
   Printer,
+  Search,
   Trash2,
   UserPlus,
   X,
@@ -45,7 +46,12 @@ import {
   formatDisplayDate,
   formatINR,
   shiftDateISO,
+  t,
   todayISO,
+  tr,
+  translateLocalUserName,
+  translatePaymentMode,
+  translateSystemAccount,
 } from '../i18n/translations';
 import { ScanAttachModal } from './ScanAttachModal';
 import { QuickPartyModal } from './InlineMasterModals';
@@ -122,7 +128,7 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
 
   // Holayti (Petty Cash) inline draft
   const [hSide, setHSide] = useState<'out' | 'in'>('out');
-  const [hHead, setHHead] = useState<string>('Shop Misc Expense');
+  const [hHead, setHHead] = useState<string>('');
   const [hAmount, setHAmount] = useState<string>('');
   const [hNarration, setHNarration] = useState<string>('');
 
@@ -169,14 +175,55 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
     [selectedDate, settings.openingCashBalance, rokadEntries, invoices]
   );
 
-  const jamaRows = useMemo(
-    () => cashSummary.dayEntries.filter((e) => e.side === 'jama'),
-    [cashSummary.dayEntries]
-  );
-  const naamRows = useMemo(
-    () => cashSummary.dayEntries.filter((e) => e.side === 'naam'),
-    [cashSummary.dayEntries]
-  );
+  const [partyAliasQuery, setPartyAliasQuery] = useState('');
+
+  const filteredPartyOptions = useMemo(() => {
+    const q = partyAliasQuery.trim().toLowerCase();
+    if (!q) return activeParties;
+    return activeParties.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        (p.nameHi || '').toLowerCase().includes(q) ||
+        (p.alias || '').toLowerCase().includes(q) ||
+        (p.phone || '').includes(q)
+    );
+  }, [activeParties, partyAliasQuery]);
+
+  const partyByIdMap = useMemo(() => {
+    const map = new Map<string, Party>();
+    for (const p of activeParties) map.set(p.id, p);
+    return map;
+  }, [activeParties]);
+
+  const jamaRows = useMemo(() => {
+    const base = cashSummary.dayEntries.filter((e) => e.side === 'jama');
+    const q = partyAliasQuery.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter((e) => {
+      const p = partyByIdMap.get(e.partyId);
+      return (
+        e.partyName.toLowerCase().includes(q) ||
+        (e.partyNameHi || '').toLowerCase().includes(q) ||
+        (p?.alias || '').toLowerCase().includes(q) ||
+        (e.narration || '').toLowerCase().includes(q)
+      );
+    });
+  }, [cashSummary.dayEntries, partyAliasQuery, partyByIdMap]);
+
+  const naamRows = useMemo(() => {
+    const base = cashSummary.dayEntries.filter((e) => e.side === 'naam');
+    const q = partyAliasQuery.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter((e) => {
+      const p = partyByIdMap.get(e.partyId);
+      return (
+        e.partyName.toLowerCase().includes(q) ||
+        (e.partyNameHi || '').toLowerCase().includes(q) ||
+        (p?.alias || '').toLowerCase().includes(q) ||
+        (e.narration || '').toLowerCase().includes(q)
+      );
+    });
+  }, [cashSummary.dayEntries, partyAliasQuery, partyByIdMap]);
 
   // Physical Rokad Book Balancing Totals (Exact Paisa Match on Both Sides!)
   // Left Side Grand Total = Opening Cash + Cash Jama
@@ -214,35 +261,43 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
 
   const jamaHeading =
     notation === 'mahajani'
-      ? lang === 'hi'
-        ? 'जमा — JAMA (रोकड़ आवक / Receipts)'
-        : 'JAMA (जमा · Cash Receipts)'
-      : 'RECEIPTS (Debit Cash / Inflow)';
+      ? t(lang, 'jama')
+      : tr(lang, 'RECEIPTS (Debit Cash / Inflow)', 'प्राप्तियाँ (नकद आवक)');
 
   const naamHeading =
     notation === 'mahajani'
-      ? lang === 'hi'
-        ? 'नाम — NAAM (रोकड़ जावक / Payments)'
-        : 'NAAM (नाम · Cash Payments)'
-      : 'PAYMENTS (Credit Cash / Outflow)';
+      ? t(lang, 'naam')
+      : tr(lang, 'PAYMENTS (Credit Cash / Outflow)', 'भुगतान (नकद जावक)');
 
   async function submitInlineJama(e?: React.FormEvent) {
     if (e) e.preventDefault();
     setActionError('');
     if (!activeUser.canCreate) {
-      setActionError(`Role "${activeUser.role}" does not have permission to add entries.`);
+      setActionError(
+        tr(
+          lang,
+          `Role "${activeUser.role}" does not have permission to add entries.`,
+          `भूमिका "${translateLocalUserName(lang, activeUser.role)}" को एंट्री जोड़ने की अनुमति नहीं है।`
+        )
+      );
       return;
     }
     const party =
       activeParties.find((p) => p.id === jPartyId) ??
       (jPartyId === '__sys_cash_sales__'
-        ? { id: 'sys_sales', name: 'Cash Sales / Direct Receipt', nameHi: 'नकद बिक्री / सीधी आवक' }
+        ? { id: 'sys_sales', name: 'Cash Sale / Direct Receipt', nameHi: 'नकद बिक्री / सीधी आवक' }
         : null);
     const amt = Number(jAmount) || 0;
     const disc = Number(jDiscount) || 0;
     const intr = Number(jInterest) || 0;
     if (!party || (amt <= 0 && disc <= 0 && intr <= 0)) {
-      setActionError('Select an account and enter Cash Amount or Discount on Jama side.');
+      setActionError(
+        tr(
+          lang,
+          'Select an account and enter Cash Amount or Discount on Jama side.',
+          'कृपया खाता चुनें और जमा पक्ष में नकद राशि या छूट दर्ज करें।'
+        )
+      );
       jAmtRef.current?.focus();
       return;
     }
@@ -279,7 +334,9 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
       setJNarration('');
       jPartyRef.current?.focus();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Unable to save Jama entry.');
+      setActionError(
+        err instanceof Error ? err.message : tr(lang, 'Unable to save Jama entry.', 'जमा एंट्री सहेजी नहीं जा सकी।')
+      );
     }
   }
 
@@ -287,7 +344,13 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
     if (e) e.preventDefault();
     setActionError('');
     if (!activeUser.canCreate) {
-      setActionError(`Role "${activeUser.role}" does not have permission to add entries.`);
+      setActionError(
+        tr(
+          lang,
+          `Role "${activeUser.role}" does not have permission to add entries.`,
+          `भूमिका "${translateLocalUserName(lang, activeUser.role)}" को एंट्री जोड़ने की अनुमति नहीं है।`
+        )
+      );
       return;
     }
     const party =
@@ -299,7 +362,13 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
     const expDiff = Number(nExpDiff) || 0;
     const disc = Number(nDiscount) || 0;
     if (!party || (amt <= 0 && expDiff <= 0 && disc <= 0)) {
-      setActionError('Select an account and enter Payment Amount or Expense on Naam side.');
+      setActionError(
+        tr(
+          lang,
+          'Select an account and enter Payment Amount or Expense on Naam side.',
+          'कृपया खाता चुनें और नाम पक्ष में भुगतान राशि या खर्च दर्ज करें।'
+        )
+      );
       nAmtRef.current?.focus();
       return;
     }
@@ -336,13 +405,21 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
       setNNarration('');
       nPartyRef.current?.focus();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Unable to save Naam entry.');
+      setActionError(
+        err instanceof Error ? err.message : tr(lang, 'Unable to save Naam entry.', 'नाम एंट्री सहेजी नहीं जा सकी।')
+      );
     }
   }
 
   function startEditRow(row: RokadEntry) {
     if (!activeUser.canEdit) {
-      setActionError(`Role "${activeUser.role}" cannot edit existing vouchers.`);
+      setActionError(
+        tr(
+          lang,
+          `Role "${activeUser.role}" cannot edit existing vouchers.`,
+          `भूमिका "${translateLocalUserName(lang, activeUser.role)}" मौजूदा वाउचर संपादित नहीं कर सकती।`
+        )
+      );
       return;
     }
     if (row.side === 'jama') {
@@ -369,44 +446,68 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
   async function handleSwapSide(row: RokadEntry) {
     setActionError('');
     if (!activeUser.canEdit) {
-      setActionError(`Role "${activeUser.role}" cannot swap Jama/Naam side.`);
+      setActionError(
+        tr(
+          lang,
+          `Role "${activeUser.role}" cannot swap Jama/Naam side.`,
+          `भूमिका "${translateLocalUserName(lang, activeUser.role)}" जमा/नाम पक्ष नहीं बदल सकती।`
+        )
+      );
       return;
     }
     try {
       const swapped = await swapRokadEntrySide(row.id);
       if (swapped) {
+        const displayName = lang === 'hi'
+          ? translateSystemAccount(lang, swapped.partyNameHi || swapped.partyName)
+          : translateSystemAccount(lang, swapped.partyName);
         setTransferFeedback(
-          `Swapped "${swapped.partyName}" (${formatINR(swapped.cashAmount)}) to ${swapped.side === 'jama' ? 'JAMA (Cash In)' : 'NAAM (Cash Out)'} & queued sync.`
+          tr(
+            lang,
+            `Swapped "${displayName}" (${formatINR(swapped.cashAmount)}) to ${swapped.side === 'jama' ? 'JAMA (Cash In)' : 'NAAM (Cash Out)'}.`,
+            `"${displayName}" (${formatINR(swapped.cashAmount)}) को ${swapped.side === 'jama' ? 'जमा (रोकड़ आवक)' : 'नाम (रोकड़ जावक)'} में बदला गया।`
+          )
         );
       }
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Unable to swap Jama/Naam side.');
+      setActionError(
+        err instanceof Error ? err.message : tr(lang, 'Unable to swap Jama/Naam side.', 'जमा/नाम पक्ष बदला नहीं जा सका।')
+      );
     }
   }
 
   async function handleDeleteRow(row: RokadEntry) {
     setActionError('');
     if (!activeUser.canDelete) {
-      setActionError(`Role "${activeUser.role}" cannot delete entries.`);
+      setActionError(
+        tr(
+          lang,
+          `Role "${activeUser.role}" cannot delete entries.`,
+          `भूमिका "${translateLocalUserName(lang, activeUser.role)}" एंट्री नहीं हटा सकती।`
+        )
+      );
       return;
     }
     try {
       await deleteRokadEntry(row);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Cannot delete entry.');
+      setActionError(
+        err instanceof Error ? err.message : tr(lang, 'Cannot delete entry.', 'एंट्री हटाई नहीं जा सकी।')
+      );
     }
   }
 
   async function handleSaveHolayti(e: React.FormEvent) {
     e.preventDefault();
     const amt = Number(hAmount) || 0;
-    if (amt <= 0 || !hHead.trim()) return;
+    const headClean = hHead.trim() || tr(lang, 'Shop Misc Expense', 'दुकान छुटकर खर्च');
+    if (amt <= 0) return;
     try {
       await saveHolaytiEntry({
         id: generateId('hol'),
         date: selectedDate,
         side: hSide,
-        head: hHead.trim(),
+        head: headClean,
         amount: amt,
         narration: hNarration.trim(),
         updated_at: Date.now(),
@@ -414,7 +515,9 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
       setHAmount('');
       setHNarration('');
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Unable to save Holayti entry.');
+      setActionError(
+        err instanceof Error ? err.message : tr(lang, 'Unable to save Holayti entry.', 'होलायती एंट्री सहेजी नहीं जा सकी।')
+      );
     }
   }
 
@@ -422,12 +525,24 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
     e.preventDefault();
     setActionError('');
     if (!activeUser.canCreate) {
-      setActionError(`Role "${activeUser.role}" cannot issue Uchanti advances.`);
+      setActionError(
+        tr(
+          lang,
+          `Role "${activeUser.role}" cannot issue Uchanti advances.`,
+          `भूमिका "${translateLocalUserName(lang, activeUser.role)}" उचंती अग्रिम जारी नहीं कर सकती।`
+        )
+      );
       return;
     }
     const amt = Number(uAmount) || 0;
     if (!uHolder.trim() || amt <= 0) {
-      setActionError('Enter Staff / Driver / Agent name and a valid Uchanti amount.');
+      setActionError(
+        tr(
+          lang,
+          'Enter Staff / Driver / Agent name and a valid Uchanti amount.',
+          'कृपया कर्मचारी / ड्राइवर / एजेंट का नाम और सही उचंती राशि दर्ज करें।'
+        )
+      );
       return;
     }
     try {
@@ -436,7 +551,7 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
           id: generateId('uch'),
           date: selectedDate,
           holderName: uHolder.trim(),
-          purpose: uPurpose.trim() || 'Temporary shop advance',
+          purpose: uPurpose.trim() || tr(lang, 'Temporary shop advance', 'अस्थायी दुकान अग्रिम'),
           amountGiven: amt,
           amountSettled: 0,
           status: 'open',
@@ -448,7 +563,9 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
       setUPurpose('');
       setUAmount('');
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Unable to issue Uchanti.');
+      setActionError(
+        err instanceof Error ? err.message : tr(lang, 'Unable to issue Uchanti.', 'उचंती दर्ज नहीं हो सकी।')
+      );
     }
   }
 
@@ -459,7 +576,13 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
         ? activeParties.find((p) => p.id === settlePartyId)
         : undefined;
     if (settleMode === 'party_ledger' && !targetParty) {
-      setActionError('Select a target party ledger to transfer this Uchanti advance.');
+      setActionError(
+        tr(
+          lang,
+          'Select a target party ledger to transfer this Uchanti advance.',
+          'इस उचंती अग्रिम को समायोजित करने हेतु पार्टी खाता चुनें।'
+        )
+      );
       return;
     }
     try {
@@ -471,7 +594,9 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
       setSettlingUchantiId(null);
       setSettleNotes('');
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Unable to settle Uchanti.');
+      setActionError(
+        err instanceof Error ? err.message : tr(lang, 'Unable to settle Uchanti.', 'उचंती समायोजित नहीं हो सकी।')
+      );
     }
   }
 
@@ -481,8 +606,12 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
       const moved = await transferRokadDayEntries(selectedDate, transferTargetDate);
       setTransferFeedback(
         moved > 0
-          ? `Moved ${moved} entries to ${formatDisplayDate(transferTargetDate)}.`
-          : 'No entries found on this date.'
+          ? tr(
+              lang,
+              `Moved ${moved} entries to ${formatDisplayDate(transferTargetDate)}.`,
+              `${moved} एंट्रियाँ ${formatDisplayDate(transferTargetDate)} को स्थानांतरित की गईं।`
+            )
+          : tr(lang, 'No entries found on this date.', 'इस तिथि पर कोई एंट्री नहीं मिली।')
       );
       if (moved > 0) {
         setSelectedDate(transferTargetDate);
@@ -492,7 +621,9 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
         }, 700);
       }
     } catch (err) {
-      setTransferFeedback(err instanceof Error ? err.message : 'Transfer blocked.');
+      setTransferFeedback(
+        err instanceof Error ? err.message : tr(lang, 'Transfer blocked.', 'स्थानांतरण अवरुद्ध है।')
+      );
     }
   }
 
@@ -512,7 +643,7 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                 subView === 'rokad' ? 'bg-[#0F172A] text-white' : 'text-slate-700 hover:bg-slate-200'
               }`}
             >
-              {notation === 'mahajani' ? (lang === 'hi' ? 'रोकड़ पन्ना' : 'Rokad Panna') : 'Cash Book'}
+              {notation === 'mahajani' ? t(lang, 'navRokad') : tr(lang, 'Cash Book', 'रोकड़ बही')}
             </button>
             <button
               type="button"
@@ -523,7 +654,7 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                 subView === 'holayti' ? 'bg-[#0F172A] text-white' : 'text-slate-700 hover:bg-slate-200'
               }`}
             >
-              {notation === 'mahajani' ? 'Holayti (Petty)' : 'Petty Cash'}
+              {notation === 'mahajani' ? t(lang, 'holaytiTab') : tr(lang, 'Petty Cash', 'छुटकर रोकड़')}
             </button>
             <button
               type="button"
@@ -534,7 +665,7 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                 subView === 'uchanti' ? 'bg-[#0F172A] text-white' : 'text-slate-700 hover:bg-slate-200'
               }`}
             >
-              <span>{lang === 'hi' ? 'उचंती (Uchanti)' : 'Uchanti (Advances)'}</span>
+              <span>{t(lang, 'uchantiTab')}</span>
               {uchantiSummary.openCount > 0 && (
                 <span className="px-1 rounded bg-amber-500 text-[#0F172A] font-mono text-[10px] font-bold">
                   {uchantiSummary.openCount}
@@ -550,7 +681,7 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                 subView === 'month_daybook' ? 'bg-[#0F172A] text-white' : 'text-slate-700 hover:bg-slate-200'
               }`}
             >
-              Month-Wise Day Book
+              {t(lang, 'monthDayBookTab')}
             </button>
           </div>
 
@@ -559,14 +690,14 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
               <button
                 type="button"
                 onClick={() => setSelectedDate(shiftDateISO(selectedDate, -1))}
-                aria-label="Previous Day"
+                aria-label={t(lang, 'prevDay')}
                 className="h-[30px] px-2 text-slate-600 hover:bg-slate-100"
               >
                 <ChevronLeft className="w-3.5 h-3.5" />
               </button>
               <input
                 type="date"
-                aria-label="Rokad Date"
+                aria-label={tr(lang, 'Rokad Date', 'रोकड़ तिथि')}
                 value={selectedDate}
                 onChange={(e) => setSelectedDate(e.target.value)}
                 className="h-[30px] px-2 text-xs font-mono tabular-nums border-x border-[#CBD5E1] bg-white"
@@ -574,7 +705,7 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
               <button
                 type="button"
                 onClick={() => setSelectedDate(shiftDateISO(selectedDate, 1))}
-                aria-label="Next Day"
+                aria-label={t(lang, 'nextDay')}
                 className="h-[30px] px-2 text-slate-600 hover:bg-slate-100"
               >
                 <ChevronRight className="w-3.5 h-3.5" />
@@ -583,7 +714,7 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
           ) : (
             <input
               type="month"
-              aria-label="Select Day Book Month"
+              aria-label={tr(lang, 'Select Day Book Month', 'रोजनामचा माह चुनें')}
               value={selectedMonth}
               onChange={(e) => setSelectedMonth(e.target.value)}
               className="h-[30px] px-2 text-xs font-mono border border-[#CBD5E1] rounded bg-white"
@@ -597,7 +728,7 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                 onClick={() => setSelectedDate(todayISO())}
                 className="h-[30px] px-2.5 text-xs font-medium text-slate-700 bg-white border border-[#CBD5E1] rounded hover:bg-slate-50 whitespace-nowrap"
               >
-                Today
+                {t(lang, 'today')}
               </button>
               <button
                 type="button"
@@ -609,7 +740,7 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                 className="h-[30px] inline-flex items-center gap-1 px-2.5 text-xs font-medium text-slate-700 bg-white border border-[#CBD5E1] rounded hover:bg-slate-50 whitespace-nowrap"
               >
                 <ArrowLeftRight className="w-3.5 h-3.5" />
-                Transfer Date
+                {t(lang, 'transferDay')}
               </button>
               {onOpenBahiPrint && (
                 <button
@@ -618,9 +749,30 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                   className="h-[30px] inline-flex items-center gap-1 px-2.5 text-xs font-semibold text-white bg-[#0F172A] rounded hover:bg-slate-800 whitespace-nowrap"
                 >
                   <Printer className="w-3.5 h-3.5" />
-                  Print Bahi
+                  {t(lang, 'printBahi')}
                 </button>
               )}
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={partyAliasQuery}
+                  onChange={(e) => setPartyAliasQuery(e.target.value)}
+                  aria-label={tr(lang, 'Search party or nickname', 'पार्टी या उपनाम खोजें')}
+                  placeholder={tr(lang, 'Party / Alias...', 'पार्टी / उपनाम...')}
+                  className="h-[30px] w-[148px] pl-7 pr-6 text-xs bg-white border border-[#CBD5E1] rounded"
+                />
+                {partyAliasQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setPartyAliasQuery('')}
+                    aria-label={tr(lang, 'Clear party filter', 'पार्टी खोज हटाएँ')}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
             </>
           )}
         </div>
@@ -629,11 +781,11 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
         <div className="flex items-center gap-4 text-xs">
           {isDateFrozen && (
             <span className="font-mono font-semibold text-[#B91C1C]">
-              FROZEN (Locked ≤ {settings.freezeDate})
+              {tr(lang, `FROZEN (Locked ≤ ${settings.freezeDate})`, `लॉक (तिथि ≤ ${settings.freezeDate})`)}
             </span>
           )}
           <div className="flex items-center gap-1.5">
-            <span className="text-slate-500">Opening:</span>
+            <span className="text-slate-500">{t(lang, 'openingLabel')}</span>
             <span
               data-testid="rokad-opening-cash"
               className="font-mono font-semibold tabular-nums text-slate-900"
@@ -643,7 +795,7 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
           </div>
           <span className="text-slate-300">|</span>
           <div className="flex items-center gap-1.5">
-            <span className="text-slate-500">Closing Cash:</span>
+            <span className="text-slate-500">{t(lang, 'closingCashLabel')}</span>
             <span
               data-testid="rokad-closing-cash"
               className="font-mono font-bold text-sm tabular-nums text-[#047857]"
@@ -678,14 +830,14 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
       {subView === 'rokad' && (
         <div className="bg-white border border-[#CBD5E1] rounded overflow-hidden">
           <div className="grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-[#CBD5E1]">
-            {/* LEFT HALF — JAMA (जमा / Cash Receipts) */}
+            {/* LEFT HALF — JAMA */}
             <div className="flex flex-col min-w-0">
               <div className="px-3 py-2 bg-[#ECFDF5] border-b border-[#CBD5E1] flex items-center justify-between">
                 <span className="text-xs font-bold text-[#047857] tracking-tight">
                   {jamaHeading}
                 </span>
                 <span className="text-xs font-mono font-bold tabular-nums text-[#047857]">
-                  Day Cash In: {formatINR(cashSummary.dayJamaCash)}
+                  {t(lang, 'dayCashIn')} {formatINR(cashSummary.dayJamaCash)}
                 </span>
               </div>
 
@@ -693,22 +845,22 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                 <table className="w-full table-fixed text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-slate-50 border-b border-[#CBD5E1] text-[11px] font-semibold text-slate-600 h-[32px]">
-                      <th className="px-1.5 w-[64px] border-r border-slate-200">Vch #</th>
-                      <th className="px-2 border-r border-slate-200">Party / Account</th>
-                      <th className="px-1 w-[56px] border-r border-slate-200">Mode</th>
-                      <th className="px-1.5 w-[64px] text-right border-r border-slate-200">Disc</th>
-                      <th className="px-1.5 w-[86px] text-right border-r border-slate-200">Amount (₹)</th>
-                      <th className="px-1 w-[84px] text-center" aria-label="Row actions" />
+                      <th className="px-1.5 w-[68px] border-r border-slate-200">{t(lang, 'vchNo')}</th>
+                      <th className="px-2 border-r border-slate-200">{t(lang, 'party')}</th>
+                      <th className="px-1 w-[62px] border-r border-slate-200">{t(lang, 'mode')}</th>
+                      <th className="px-1.5 w-[64px] text-right border-r border-slate-200">{t(lang, 'disc')}</th>
+                      <th className="px-1.5 w-[86px] text-right border-r border-slate-200">{t(lang, 'amountRupee')}</th>
+                      <th className="px-1 w-[84px] text-center" aria-label={tr(lang, 'Row actions', 'पंक्ति क्रियाएँ')} />
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
                     {/* Mandatory Opening Cash Balance Row at Top of Left Column */}
                     <tr className="h-[36px] bg-emerald-50/35 font-semibold">
                       <td className="px-2 font-mono text-[11px] text-slate-500 border-r border-slate-200">
-                        OPEN
+                        {t(lang, 'badgeOpen')}
                       </td>
                       <td colSpan={3} className="px-2 text-slate-800 border-r border-slate-200">
-                        {lang === 'hi' ? 'प्रारंभिक रोकड़ शेष (Opening Cash Balance)' : 'Opening Cash Balance (Brought Forward)'}
+                        {t(lang, 'openingCash')}
                       </td>
                       <td className="px-2 text-right font-mono tabular-nums text-slate-900 border-r border-slate-200">
                         {formatINR(cashSummary.openingForDay, false)}
@@ -717,80 +869,87 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                     </tr>
 
                     {/* Populated JAMA Entries */}
-                    {jamaRows.map((row, idx) => (
-                      <tr key={row.id} className="h-[36px] hover:bg-amber-50/30">
-                        <td className="px-2 font-mono text-[11px] text-slate-600 border-r border-slate-200 whitespace-nowrap">
-                          {row.voucherNo || `JV-${idx + 1}`}
-                        </td>
-                        <td className="px-2 border-r border-slate-200 max-w-[200px]">
-                          <div className="font-medium text-slate-900 truncate">
-                            {lang === 'hi' ? row.partyNameHi || row.partyName : row.partyName}
-                          </div>
-                          {(row.narration || row.interestOrExpenseAmount > 0) && (
-                            <div className="text-[10px] text-slate-500 truncate">
-                              {row.interestOrExpenseAmount > 0 ? `Int: ₹${row.interestOrExpenseAmount} · ` : ''}
-                              {row.narration}
+                    {jamaRows.map((row, idx) => {
+                      const rowPartyLabel = lang === 'hi'
+                        ? translateSystemAccount(lang, row.partyNameHi || row.partyName)
+                        : translateSystemAccount(lang, row.partyName);
+                      return (
+                        <tr key={row.id} className="h-[36px] hover:bg-amber-50/30">
+                          <td className="px-2 font-mono text-[11px] text-slate-600 border-r border-slate-200 whitespace-nowrap">
+                            {row.voucherNo || `JV-${idx + 1}`}
+                          </td>
+                          <td className="px-2 border-r border-slate-200 max-w-[200px]">
+                            <div className="font-medium text-slate-900 truncate">
+                              {rowPartyLabel}
                             </div>
-                          )}
-                        </td>
-                        <td className="px-1.5 font-mono text-[11px] uppercase text-slate-600 border-r border-slate-200">
-                          {row.paymentChannel}
-                        </td>
-                        <td className="px-2 text-right font-mono tabular-nums text-slate-600 border-r border-slate-200">
-                          {row.discountAmount > 0 ? formatINR(row.discountAmount, false) : '—'}
-                        </td>
-                        <td className="px-2 text-right font-mono font-semibold tabular-nums text-[#047857] border-r border-slate-200">
-                          {formatINR(row.cashAmount, false)}
-                        </td>
-                        <td className="px-1 text-center whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => void handleSwapSide(row)}
-                            title="Swap Jama ↔ Naam"
-                            aria-label={`Swap Jama/Naam for ${row.partyName}`}
-                            className="p-1 text-amber-700 hover:text-amber-900 hover:bg-amber-50 rounded"
-                          >
-                            <ArrowLeftRight className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setAttachTarget(row)}
-                            aria-label={`Attach scan to ${row.partyName}`}
-                            className="p-1 text-slate-400 hover:text-slate-800"
-                          >
-                            <Paperclip className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => startEditRow(row)}
-                            aria-label={`Edit Jama ${row.partyName}`}
-                            className="p-1 text-slate-400 hover:text-amber-600"
-                          >
-                            <Pencil className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteRow(row)}
-                            aria-label={`Delete Jama ${row.partyName}`}
-                            className="p-1 text-slate-400 hover:text-[#B91C1C]"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                            {(row.narration || row.interestOrExpenseAmount > 0) && (
+                              <div className="text-[10px] text-slate-500 truncate">
+                                {row.interestOrExpenseAmount > 0
+                                  ? `${tr(lang, 'Int:', 'ब्याज:')} ₹${row.interestOrExpenseAmount} · `
+                                  : ''}
+                                {row.narration}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-1.5 text-[11px] text-slate-600 border-r border-slate-200">
+                            {translatePaymentMode(lang, row.paymentChannel)}
+                          </td>
+                          <td className="px-2 text-right font-mono tabular-nums text-slate-600 border-r border-slate-200">
+                            {row.discountAmount > 0 ? formatINR(row.discountAmount, false) : '—'}
+                          </td>
+                          <td className="px-2 text-right font-mono font-semibold tabular-nums text-[#047857] border-r border-slate-200">
+                            {formatINR(row.cashAmount, false)}
+                          </td>
+                          <td className="px-1 text-center whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => void handleSwapSide(row)}
+                              title={tr(lang, 'Swap Jama ↔ Naam', 'जमा ↔ नाम बदलें')}
+                              aria-label={tr(lang, `Swap Jama/Naam for ${rowPartyLabel}`, `${rowPartyLabel} का जमा/नाम बदलें`)}
+                              className="p-1 text-amber-700 hover:text-amber-900 hover:bg-amber-50 rounded"
+                            >
+                              <ArrowLeftRight className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setAttachTarget(row)}
+                              aria-label={tr(lang, `Attach scan to ${rowPartyLabel}`, `${rowPartyLabel} में पर्ची जोड़ें`)}
+                              className="p-1 text-slate-400 hover:text-slate-800"
+                            >
+                              <Paperclip className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => startEditRow(row)}
+                              aria-label={tr(lang, `Edit Jama ${rowPartyLabel}`, `${rowPartyLabel} संपादित करें`)}
+                              className="p-1 text-slate-400 hover:text-amber-600"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteRow(row)}
+                              aria-label={tr(lang, `Delete Jama ${rowPartyLabel}`, `${rowPartyLabel} हटाएँ`)}
+                              className="p-1 text-slate-400 hover:text-[#B91C1C]"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
 
                     {/* Inline Rapid-Entry Row Directly Inside JAMA Table */}
                     <tr className="bg-emerald-50/20">
                       <td className="p-1 border-r border-slate-200 font-mono text-[10px] text-[#047857] font-semibold text-center">
-                        {editingJamaId ? 'EDIT' : '+NEW'}
+                        {editingJamaId ? t(lang, 'badgeEdit') : t(lang, 'badgeNew')}
                       </td>
                       <td className="p-1 border-r border-slate-200">
                         <div className="flex items-center gap-1">
                           <select
                             ref={jPartyRef}
                             id="rokad-party"
-                            aria-label="Jama Party Account"
+                            aria-label={tr(lang, 'Jama Party Account', 'जमा पार्टी खाता')}
                             value={jPartyId}
                             onChange={(e) => setJPartyId(e.target.value)}
                             onKeyDown={(e) => {
@@ -805,19 +964,20 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                             className="flex-1 min-w-0 h-[34px] px-1.5 text-xs bg-white border border-[#CBD5E1] rounded"
                           >
                             <option value="__sys_cash_sales__">
-                              {lang === 'hi' ? 'नकद बिक्री / सीधी आवक (System)' : 'Cash Sales / Direct Receipt (System)'}
+                              {t(lang, 'sysCashSale')}
                             </option>
-                            {activeParties.map((p) => (
+                            {filteredPartyOptions.map((p) => (
                               <option key={p.id} value={p.id}>
-                                {lang === 'hi' ? p.nameHi : p.name} ({formatINR(Math.abs(partyBalances[p.id] ?? 0), false)})
+                                {lang === 'hi' ? p.nameHi || p.name : p.name}
+                                {p.alias ? ` [${p.alias}]` : ''} ({formatINR(Math.abs(partyBalances[p.id] ?? 0), false)})
                               </option>
                             ))}
                           </select>
                           <button
                             type="button"
-                            title="Create Naya Khata inline (Alt+C)"
+                            title={tr(lang, 'Create New Party inline (Alt+C)', 'नया खाता यहीं बनाएँ')}
                             onClick={() => setQuickPartyTarget('jama')}
-                            aria-label="New Jama Party (Alt+C)"
+                            aria-label={tr(lang, 'New Jama Party', 'नया जमा खाता')}
                             className="h-[34px] px-1.5 shrink-0 rounded border border-[#CBD5E1] bg-white hover:bg-amber-50 text-slate-700"
                           >
                             <UserPlus className="w-3.5 h-3.5" />
@@ -826,14 +986,14 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                       </td>
                       <td className="p-1 border-r border-slate-200">
                         <select
-                          aria-label="Jama Mode"
+                          aria-label={tr(lang, 'Jama Mode', 'जमा माध्यम')}
                           value={jMode}
                           onChange={(e) => setJMode(e.target.value as 'cash' | 'upi' | 'bank')}
                           className="w-full h-[34px] px-1 text-[11px] bg-white border border-[#CBD5E1] rounded"
                         >
-                          <option value="cash">Cash</option>
-                          <option value="upi">UPI</option>
-                          <option value="bank">Bank</option>
+                          <option value="cash">{translatePaymentMode(lang, 'cash')}</option>
+                          <option value="upi">{translatePaymentMode(lang, 'upi')}</option>
+                          <option value="bank">{translatePaymentMode(lang, 'bank')}</option>
                         </select>
                       </td>
                       <td className="p-1 border-r border-slate-200">
@@ -841,8 +1001,8 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                           ref={jDiscRef}
                           type="number"
                           step="0.01"
-                          aria-label="Discount / Kasar ₹"
-                          placeholder="Disc"
+                          aria-label={t(lang, 'discount')}
+                          placeholder={t(lang, 'disc')}
                           value={jDiscount}
                           onChange={(e) => setJDiscount(e.target.value)}
                           onKeyDown={(e) => {
@@ -860,7 +1020,7 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                           ref={jAmtRef}
                           type="number"
                           step="0.01"
-                          aria-label="Cash ₹"
+                          aria-label={t(lang, 'cashAmount')}
                           placeholder="0.00"
                           value={jAmount}
                           onChange={(e) => setJAmount(e.target.value)}
@@ -878,7 +1038,7 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                         <button
                           type="button"
                           onClick={() => void submitInlineJama()}
-                          aria-label="Add Entry"
+                          aria-label={t(lang, 'addEntry')}
                           className="h-[34px] w-full inline-flex items-center justify-center bg-[#047857] hover:bg-emerald-800 text-white rounded text-xs font-semibold"
                         >
                           <Plus className="w-3.5 h-3.5" />
@@ -890,8 +1050,8 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                         <div className="grid grid-cols-12 gap-1.5">
                           <input
                             type="text"
-                            aria-label="Jama Narration"
-                            placeholder="Jama Remark / Narration (press Enter to save)"
+                            aria-label={tr(lang, 'Jama Narration', 'जमा विवरण')}
+                            placeholder={t(lang, 'jamaRemarkPlaceholder')}
                             value={jNarration}
                             onChange={(e) => setJNarration(e.target.value)}
                             onKeyDown={(e) => {
@@ -904,8 +1064,8 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                           />
                           <input
                             type="number"
-                            aria-label="Jama Interest Charges"
-                            placeholder="Interest ₹"
+                            aria-label={tr(lang, 'Jama Interest Charges', 'जमा ब्याज राशि')}
+                            placeholder={t(lang, 'interestPlaceholder')}
                             value={jInterest}
                             onChange={(e) => setJInterest(e.target.value)}
                             onKeyDown={(e) => {
@@ -925,21 +1085,21 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
 
               {/* Exact Balancing Footer — Left Column */}
               <div className="px-3 py-2 bg-[#ECFDF5] border-t border-[#CBD5E1] flex items-center justify-between text-xs font-bold text-[#047857]">
-                <span>Total (Opening + Cash Jama)</span>
+                <span>{t(lang, 'totalJama')}</span>
                 <span className="font-mono tabular-nums text-sm">
                   {formatINR(balancingCashGrandTotal)}
                 </span>
               </div>
             </div>
 
-            {/* RIGHT HALF — NAAM (नाम / Cash Payments) */}
+            {/* RIGHT HALF — NAAM */}
             <div className="flex flex-col min-w-0">
               <div className="px-3 py-2 bg-[#FEF2F2] border-b border-[#CBD5E1] flex items-center justify-between">
                 <span className="text-xs font-bold text-[#B91C1C] tracking-tight">
                   {naamHeading}
                 </span>
                 <span className="text-xs font-mono font-bold tabular-nums text-[#B91C1C]">
-                  Day Cash Out: {formatINR(cashSummary.dayNaamCash)}
+                  {t(lang, 'dayCashOut')} {formatINR(cashSummary.dayNaamCash)}
                 </span>
               </div>
 
@@ -947,91 +1107,98 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                 <table className="w-full table-fixed text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-slate-50 border-b border-[#CBD5E1] text-[11px] font-semibold text-slate-600 h-[32px]">
-                      <th className="px-1.5 w-[64px] border-r border-slate-200">Vch #</th>
-                      <th className="px-2 border-r border-slate-200">Party / Account</th>
-                      <th className="px-1 w-[56px] border-r border-slate-200">Mode</th>
-                      <th className="px-1.5 w-[64px] text-right border-r border-slate-200">Exp/Diff</th>
-                      <th className="px-1.5 w-[86px] text-right border-r border-slate-200">Amount (₹)</th>
-                      <th className="px-1 w-[84px] text-center" aria-label="Row actions" />
+                      <th className="px-1.5 w-[68px] border-r border-slate-200">{t(lang, 'vchNo')}</th>
+                      <th className="px-2 border-r border-slate-200">{t(lang, 'party')}</th>
+                      <th className="px-1 w-[62px] border-r border-slate-200">{t(lang, 'mode')}</th>
+                      <th className="px-1.5 w-[64px] text-right border-r border-slate-200">{t(lang, 'expDiff')}</th>
+                      <th className="px-1.5 w-[86px] text-right border-r border-slate-200">{t(lang, 'amountRupee')}</th>
+                      <th className="px-1 w-[84px] text-center" aria-label={tr(lang, 'Row actions', 'पंक्ति क्रियाएँ')} />
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
                     {/* Populated NAAM Entries */}
-                    {naamRows.map((row, idx) => (
-                      <tr key={row.id} className="h-[36px] hover:bg-amber-50/30">
-                        <td className="px-2 font-mono text-[11px] text-slate-600 border-r border-slate-200 whitespace-nowrap">
-                          {row.voucherNo || `NV-${idx + 1}`}
-                        </td>
-                        <td className="px-2 border-r border-slate-200 max-w-[200px]">
-                          <div className="font-medium text-slate-900 truncate">
-                            {lang === 'hi' ? row.partyNameHi || row.partyName : row.partyName}
-                          </div>
-                          {(row.narration || row.discountAmount > 0) && (
-                            <div className="text-[10px] text-slate-500 truncate">
-                              {row.discountAmount > 0 ? `Kasar: ₹${row.discountAmount} · ` : ''}
-                              {row.narration}
+                    {naamRows.map((row, idx) => {
+                      const rowPartyLabel = lang === 'hi'
+                        ? translateSystemAccount(lang, row.partyNameHi || row.partyName)
+                        : translateSystemAccount(lang, row.partyName);
+                      return (
+                        <tr key={row.id} className="h-[36px] hover:bg-amber-50/30">
+                          <td className="px-2 font-mono text-[11px] text-slate-600 border-r border-slate-200 whitespace-nowrap">
+                            {row.voucherNo || `NV-${idx + 1}`}
+                          </td>
+                          <td className="px-2 border-r border-slate-200 max-w-[200px]">
+                            <div className="font-medium text-slate-900 truncate">
+                              {rowPartyLabel}
                             </div>
-                          )}
-                        </td>
-                        <td className="px-1.5 font-mono text-[11px] uppercase text-slate-600 border-r border-slate-200">
-                          {row.paymentChannel}
-                        </td>
-                        <td className="px-2 text-right font-mono tabular-nums text-slate-600 border-r border-slate-200">
-                          {row.interestOrExpenseAmount > 0
-                            ? formatINR(row.interestOrExpenseAmount, false)
-                            : '—'}
-                        </td>
-                        <td className="px-2 text-right font-mono font-semibold tabular-nums text-[#B91C1C] border-r border-slate-200">
-                          {formatINR(row.cashAmount, false)}
-                        </td>
-                        <td className="px-1 text-center whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => void handleSwapSide(row)}
-                            title="Swap Naam ↔ Jama"
-                            aria-label={`Swap Jama/Naam for ${row.partyName}`}
-                            className="p-1 text-amber-700 hover:text-amber-900 hover:bg-amber-50 rounded"
-                          >
-                            <ArrowLeftRight className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setAttachTarget(row)}
-                            aria-label={`Attach scan to ${row.partyName}`}
-                            className="p-1 text-slate-400 hover:text-slate-800"
-                          >
-                            <Paperclip className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => startEditRow(row)}
-                            aria-label={`Edit Naam ${row.partyName}`}
-                            className="p-1 text-slate-400 hover:text-amber-600"
-                          >
-                            <Pencil className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteRow(row)}
-                            aria-label={`Delete Naam ${row.partyName}`}
-                            className="p-1 text-slate-400 hover:text-[#B91C1C]"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                            {(row.narration || row.discountAmount > 0) && (
+                              <div className="text-[10px] text-slate-500 truncate">
+                                {row.discountAmount > 0
+                                  ? `${tr(lang, 'Kasar:', 'कसर:')} ₹${row.discountAmount} · `
+                                  : ''}
+                                {row.narration}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-1.5 text-[11px] text-slate-600 border-r border-slate-200">
+                            {translatePaymentMode(lang, row.paymentChannel)}
+                          </td>
+                          <td className="px-2 text-right font-mono tabular-nums text-slate-600 border-r border-slate-200">
+                            {row.interestOrExpenseAmount > 0
+                              ? formatINR(row.interestOrExpenseAmount, false)
+                              : '—'}
+                          </td>
+                          <td className="px-2 text-right font-mono font-semibold tabular-nums text-[#B91C1C] border-r border-slate-200">
+                            {formatINR(row.cashAmount, false)}
+                          </td>
+                          <td className="px-1 text-center whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => void handleSwapSide(row)}
+                              title={tr(lang, 'Swap Naam ↔ Jama', 'नाम ↔ जमा बदलें')}
+                              aria-label={tr(lang, `Swap Jama/Naam for ${rowPartyLabel}`, `${rowPartyLabel} का नाम/जमा बदलें`)}
+                              className="p-1 text-amber-700 hover:text-amber-900 hover:bg-amber-50 rounded"
+                            >
+                              <ArrowLeftRight className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setAttachTarget(row)}
+                              aria-label={tr(lang, `Attach scan to ${rowPartyLabel}`, `${rowPartyLabel} में पर्ची जोड़ें`)}
+                              className="p-1 text-slate-400 hover:text-slate-800"
+                            >
+                              <Paperclip className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => startEditRow(row)}
+                              aria-label={tr(lang, `Edit Naam ${rowPartyLabel}`, `${rowPartyLabel} संपादित करें`)}
+                              className="p-1 text-slate-400 hover:text-amber-600"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteRow(row)}
+                              aria-label={tr(lang, `Delete Naam ${rowPartyLabel}`, `${rowPartyLabel} हटाएँ`)}
+                              className="p-1 text-slate-400 hover:text-[#B91C1C]"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
 
                     {/* Inline Rapid-Entry Row Directly Inside NAAM Table */}
                     <tr className="bg-red-50/20">
                       <td className="p-1 border-r border-slate-200 font-mono text-[10px] text-[#B91C1C] font-semibold text-center">
-                        {editingNaamId ? 'EDIT' : '+NEW'}
+                        {editingNaamId ? t(lang, 'badgeEdit') : t(lang, 'badgeNew')}
                       </td>
                       <td className="p-1 border-r border-slate-200">
                         <div className="flex items-center gap-1">
                           <select
                             ref={nPartyRef}
-                            aria-label="Naam Party Account"
+                            aria-label={tr(lang, 'Naam Party Account', 'नाम पार्टी खाता')}
                             value={nPartyId}
                             onChange={(e) => setNPartyId(e.target.value)}
                             onKeyDown={(e) => {
@@ -1046,19 +1213,20 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                             className="flex-1 min-w-0 h-[34px] px-1.5 text-xs bg-white border border-[#CBD5E1] rounded"
                           >
                             <option value="__sys_shop_exp__">
-                              {lang === 'hi' ? 'दुकान खर्च / सीधा भुगतान (System)' : 'Shop Expense / Direct Payment (System)'}
+                              {t(lang, 'sysShopExpense')}
                             </option>
-                            {activeParties.map((p) => (
+                            {filteredPartyOptions.map((p) => (
                               <option key={p.id} value={p.id}>
-                                {lang === 'hi' ? p.nameHi : p.name} ({formatINR(Math.abs(partyBalances[p.id] ?? 0), false)})
+                                {lang === 'hi' ? p.nameHi || p.name : p.name}
+                                {p.alias ? ` [${p.alias}]` : ''} ({formatINR(Math.abs(partyBalances[p.id] ?? 0), false)})
                               </option>
                             ))}
                           </select>
                           <button
                             type="button"
-                            title="Create Naya Khata inline (Alt+C)"
+                            title={tr(lang, 'Create New Party inline (Alt+C)', 'नया खाता यहीं बनाएँ')}
                             onClick={() => setQuickPartyTarget('naam')}
-                            aria-label="New Naam Party (Alt+C)"
+                            aria-label={tr(lang, 'New Naam Party', 'नया नाम खाता')}
                             className="h-[34px] px-1.5 shrink-0 rounded border border-[#CBD5E1] bg-white hover:bg-amber-50 text-slate-700"
                           >
                             <UserPlus className="w-3.5 h-3.5" />
@@ -1067,14 +1235,14 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                       </td>
                       <td className="p-1 border-r border-slate-200">
                         <select
-                          aria-label="Naam Mode"
+                          aria-label={tr(lang, 'Naam Mode', 'नाम माध्यम')}
                           value={nMode}
                           onChange={(e) => setNMode(e.target.value as 'cash' | 'upi' | 'bank')}
                           className="w-full h-[34px] px-1 text-[11px] bg-white border border-[#CBD5E1] rounded"
                         >
-                          <option value="cash">Cash</option>
-                          <option value="upi">UPI</option>
-                          <option value="bank">Bank</option>
+                          <option value="cash">{translatePaymentMode(lang, 'cash')}</option>
+                          <option value="upi">{translatePaymentMode(lang, 'upi')}</option>
+                          <option value="bank">{translatePaymentMode(lang, 'bank')}</option>
                         </select>
                       </td>
                       <td className="p-1 border-r border-slate-200">
@@ -1082,8 +1250,8 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                           ref={nExpRef}
                           type="number"
                           step="0.01"
-                          aria-label="Expense or Difference ₹"
-                          placeholder="Exp"
+                          aria-label={tr(lang, 'Expense or Difference ₹', 'खर्च या अंतर ₹')}
+                          placeholder={tr(lang, 'Exp', 'खर्च')}
                           value={nExpDiff}
                           onChange={(e) => setNExpDiff(e.target.value)}
                           onKeyDown={(e) => {
@@ -1101,7 +1269,7 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                           ref={nAmtRef}
                           type="number"
                           step="0.01"
-                          aria-label="Naam Cash Payment ₹"
+                          aria-label={tr(lang, 'Naam Cash Payment ₹', 'नाम नकद भुगतान ₹')}
                           placeholder="0.00"
                           value={nAmount}
                           onChange={(e) => setNAmount(e.target.value)}
@@ -1119,7 +1287,7 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                         <button
                           type="button"
                           onClick={() => void submitInlineNaam()}
-                          aria-label="Add Naam Payment"
+                          aria-label={tr(lang, 'Add Naam Payment', 'नाम भुगतान जोड़ें')}
                           className="h-[34px] w-full inline-flex items-center justify-center bg-[#B91C1C] hover:bg-red-800 text-white rounded text-xs font-semibold"
                         >
                           <Plus className="w-3.5 h-3.5" />
@@ -1131,8 +1299,8 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                         <div className="grid grid-cols-12 gap-1.5">
                           <input
                             type="text"
-                            aria-label="Naam Narration"
-                            placeholder="Naam Remark / Expense Head (press Enter to save)"
+                            aria-label={tr(lang, 'Naam Narration', 'नाम विवरण')}
+                            placeholder={t(lang, 'naamRemarkPlaceholder')}
                             value={nNarration}
                             onChange={(e) => setNNarration(e.target.value)}
                             onKeyDown={(e) => {
@@ -1145,8 +1313,8 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                           />
                           <input
                             type="number"
-                            aria-label="Naam Kasar Received"
-                            placeholder="Kasar ₹"
+                            aria-label={tr(lang, 'Naam Kasar Received', 'नाम कसर राशि')}
+                            placeholder={t(lang, 'kasarPlaceholder')}
                             value={nDiscount}
                             onChange={(e) => setNDiscount(e.target.value)}
                             onKeyDown={(e) => {
@@ -1164,10 +1332,10 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                     {/* Mandatory Closing Cash Balance Row at Bottom of Right Column */}
                     <tr className="h-[36px] bg-slate-100/90 font-bold">
                       <td className="px-2 font-mono text-[11px] text-slate-600 border-r border-slate-200">
-                        CLOSE
+                        {t(lang, 'badgeClose')}
                       </td>
                       <td colSpan={3} className="px-2 text-slate-900 border-r border-slate-200">
-                        {lang === 'hi' ? 'अंतिम रोकड़ शेष (Closing Cash Balance)' : 'Closing Cash Balance (Carried Forward)'}
+                        {t(lang, 'closingCash')}
                       </td>
                       <td className="px-2 text-right font-mono tabular-nums text-[#0F172A] border-r border-slate-200">
                         {formatINR(cashSummary.closingForDay, false)}
@@ -1178,9 +1346,9 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                 </table>
               </div>
 
-              {/* Exact Balancing Footer — Right Column (Matches Left to Exact Paisa) */}
+              {/* Exact Balancing Footer — Right Column */}
               <div className="px-3 py-2 bg-[#FEF2F2] border-t border-[#CBD5E1] flex items-center justify-between text-xs font-bold text-[#B91C1C]">
-                <span>Total (Cash Naam + Closing Cash)</span>
+                <span>{t(lang, 'totalNaam')}</span>
                 <span className="font-mono tabular-nums text-sm">
                   {formatINR(cashSummary.dayNaamCash + cashSummary.closingForDay)}
                 </span>
@@ -1196,17 +1364,25 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
           <div className="px-3 py-2 bg-slate-50 border-b border-[#CBD5E1] flex flex-wrap items-center justify-between gap-2">
             <div>
               <span className="text-xs font-bold text-slate-900">
-                Holayti / Petty Cash Book (होलायती) — {formatDisplayDate(selectedDate)}
+                {tr(lang, 'Holayti / Petty Cash Book', 'होलायती (छुटकर रोकड़ बही)')} — {formatDisplayDate(selectedDate)}
               </span>
               <span className="text-xs text-slate-500 ml-2">
-                Small daily tea, auto, coolie & miscellaneous shop expenses
+                {tr(
+                  lang,
+                  'Small daily tea, auto, coolie & miscellaneous shop expenses',
+                  'दैनिक चाय, रिक्शा, हमाली व दुकान के छुटकर खर्च'
+                )}
               </span>
             </div>
             <div className="flex items-center gap-4 text-xs font-mono tabular-nums">
-              <span className="text-[#047857]">Imprest In: {formatINR(holaytiSummary.totalIn)}</span>
-              <span className="text-[#B91C1C]">Spent: {formatINR(holaytiSummary.totalOut)}</span>
+              <span className="text-[#047857]">
+                {tr(lang, 'Imprest In:', 'आवक रोकड़:')} {formatINR(holaytiSummary.totalIn)}
+              </span>
+              <span className="text-[#B91C1C]">
+                {tr(lang, 'Spent:', 'खर्च:')} {formatINR(holaytiSummary.totalOut)}
+              </span>
               <span className="font-bold text-slate-900">
-                Petty Cash Left: {formatINR(holaytiSummary.balance)}
+                {tr(lang, 'Petty Cash Left:', 'शेष छुटकर रोकड़:')} {formatINR(holaytiSummary.balance)}
               </span>
             </div>
           </div>
@@ -1217,13 +1393,13 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
               onChange={(e) => setHSide(e.target.value as 'in' | 'out')}
               className="md:col-span-2 h-[34px] px-2 text-xs bg-white border border-[#CBD5E1] rounded"
             >
-              <option value="out">Expense Out (Kharch)</option>
-              <option value="in">Cash Float In (Imprest)</option>
+              <option value="out">{tr(lang, 'Expense Out', 'खर्च जावक')}</option>
+              <option value="in">{tr(lang, 'Cash Float In', 'छुटकर आवक')}</option>
             </select>
             <input
               value={hHead}
               onChange={(e) => setHHead(e.target.value)}
-              placeholder="Expense Head (Tea, Coolie, Auto, Courier)"
+              placeholder={tr(lang, 'Expense Head (Tea, Coolie, Auto, Courier)', 'खर्च मद (चाय, हमाली, भाड़ा, कूरियर)')}
               className="md:col-span-3 h-[34px] px-2 text-xs bg-white border border-[#CBD5E1] rounded"
             />
             <input
@@ -1231,38 +1407,42 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
               step="0.01"
               value={hAmount}
               onChange={(e) => setHAmount(e.target.value)}
-              placeholder="Amount ₹"
+              placeholder={tr(lang, 'Amount ₹', 'राशि ₹')}
               className="md:col-span-2 h-[34px] px-2 text-xs font-mono text-right bg-white border border-[#CBD5E1] rounded"
             />
             <input
               value={hNarration}
               onChange={(e) => setHNarration(e.target.value)}
-              placeholder="Remark / Receipt detail"
+              placeholder={tr(lang, 'Remark / Receipt detail', 'विवरण / रसीद जानकारी')}
               className="md:col-span-3 h-[34px] px-2 text-xs bg-white border border-[#CBD5E1] rounded"
             />
             <button
               type="submit"
               className="md:col-span-2 h-[34px] px-3 text-xs font-semibold text-white bg-[#0F172A] rounded hover:bg-slate-800"
             >
-              + Add Holayti
+              {tr(lang, '+ Add Holayti', '+ होलायती जोड़ें')}
             </button>
           </form>
 
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="bg-slate-50 border-b border-[#CBD5E1] h-[32px] text-slate-600 font-semibold">
-                <th className="px-3">Date</th>
-                <th className="px-3">Type</th>
-                <th className="px-3">Expense / Imprest Head</th>
-                <th className="px-3">Narration</th>
-                <th className="px-3 text-right">Amount (₹)</th>
+                <th className="px-3">{tr(lang, 'Date', 'तिथि')}</th>
+                <th className="px-3">{tr(lang, 'Type', 'प्रकार')}</th>
+                <th className="px-3">{tr(lang, 'Expense / Imprest Head', 'खर्च / आवक मद')}</th>
+                <th className="px-3">{tr(lang, 'Narration', 'विवरण')}</th>
+                <th className="px-3 text-right">{t(lang, 'amountRupee')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
               {holaytiSummary.dayRows.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="px-3 py-6 text-center text-slate-500">
-                    No Holayti petty cash entries for {formatDisplayDate(selectedDate)}.
+                    {tr(
+                      lang,
+                      `No Holayti petty cash entries for ${formatDisplayDate(selectedDate)}.`,
+                      `${formatDisplayDate(selectedDate)} के लिए कोई होलायती एंट्री दर्ज नहीं है।`
+                    )}
                   </td>
                 </tr>
               ) : (
@@ -1271,7 +1451,7 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                     <td className="px-3 font-mono">{formatDisplayDate(h.date)}</td>
                     <td className="px-3 font-semibold">
                       <span className={h.side === 'in' ? 'text-[#047857]' : 'text-[#B91C1C]'}>
-                        {h.side === 'in' ? 'Float In' : 'Expense Out'}
+                        {h.side === 'in' ? tr(lang, 'Float In', 'आवक') : tr(lang, 'Expense Out', 'खर्च')}
                       </span>
                     </td>
                     <td className="px-3 font-medium text-slate-900">{h.head}</td>
@@ -1287,24 +1467,26 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
         </div>
       )}
 
-      {/* VIEW 2B: UCHANTI (TEMPORARY CASH ADVANCES TO STAFF / DRIVERS / AGENTS) */}
+      {/* VIEW 2B: UCHANTI */}
       {subView === 'uchanti' && (
         <div className="bg-white border border-[#CBD5E1] rounded overflow-hidden">
           <div className="px-3 py-2 bg-slate-50 border-b border-[#CBD5E1] flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <HandCoins className="w-4 h-4 text-amber-600" />
               <span className="text-xs font-bold text-slate-900">
-                {lang === 'hi'
-                  ? 'उचंती रजिस्टर — अस्थायी नकद अग्रिम (Uchanti Advances)'
-                  : 'Uchanti Register (उचंती) — Temporary Cash Advances to Staff, Drivers & Agents'}
+                {tr(
+                  lang,
+                  'Uchanti Register — Temporary Cash Advances to Staff, Drivers & Agents',
+                  'उचंती रजिस्टर — कर्मचारियों, ड्राइवरों व एजेंटों को अस्थायी नकद अग्रिम'
+                )}
               </span>
             </div>
             <div className="flex items-center gap-4 text-xs font-mono tabular-nums">
               <span className="text-amber-700 font-bold">
-                Open Advances ({uchantiSummary.openCount}): {formatINR(uchantiSummary.openTotal)}
+                {tr(lang, `Open Advances (${uchantiSummary.openCount}):`, `बकाया उचंती (${uchantiSummary.openCount}):`)} {formatINR(uchantiSummary.openTotal)}
               </span>
               <span className="text-[#047857]">
-                Settled: {formatINR(uchantiSummary.settledTotal)}
+                {tr(lang, 'Settled:', 'समायोजित:')} {formatINR(uchantiSummary.settledTotal)}
               </span>
             </div>
           </div>
@@ -1316,15 +1498,15 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
             <input
               value={uHolder}
               onChange={(e) => setUHolder(e.target.value)}
-              placeholder="Staff / Driver / Agent Name *"
-              aria-label="Uchanti Holder Name"
+              placeholder={tr(lang, 'Staff / Driver / Agent Name *', 'कर्मचारी / ड्राइवर / एजेंट का नाम *')}
+              aria-label={tr(lang, 'Uchanti Holder Name', 'उचंती प्राप्तकर्ता का नाम')}
               className="md:col-span-3 h-[34px] px-2 text-xs bg-white border border-[#CBD5E1] rounded"
             />
             <input
               value={uPurpose}
               onChange={(e) => setUPurpose(e.target.value)}
-              placeholder="Purpose (Diesel, Mandi Freight, Market Purchase…)"
-              aria-label="Uchanti Purpose"
+              placeholder={tr(lang, 'Purpose (Diesel, Mandi Freight, Market Purchase…)', 'उद्देश्य (डीज़ल, मंडी भाड़ा, बाज़ार खरीद…)')}
+              aria-label={tr(lang, 'Uchanti Purpose', 'उचंती उद्देश्य')}
               className="md:col-span-3 h-[34px] px-2 text-xs bg-white border border-[#CBD5E1] rounded"
             />
             <input
@@ -1332,8 +1514,8 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
               step="0.01"
               value={uAmount}
               onChange={(e) => setUAmount(e.target.value)}
-              placeholder="Amount ₹"
-              aria-label="Uchanti Amount"
+              placeholder={tr(lang, 'Amount ₹', 'राशि ₹')}
+              aria-label={tr(lang, 'Uchanti Amount', 'उचंती राशि')}
               className="md:col-span-2 h-[34px] px-2 text-xs font-mono text-right bg-white border border-[#CBD5E1] rounded"
             />
             <label className="md:col-span-2 inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer">
@@ -1342,32 +1524,36 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                 checked={uPostToRokad}
                 onChange={(e) => setUPostToRokad(e.target.checked)}
               />
-              Post Naam to Rokad
+              {tr(lang, 'Post Naam to Rokad', 'रोकड़ में नाम दर्ज करें')}
             </label>
             <button
               type="submit"
               className="md:col-span-2 h-[34px] px-3 text-xs font-semibold text-white bg-[#0F172A] rounded hover:bg-slate-800"
             >
-              + Issue Uchanti
+              {tr(lang, '+ Issue Uchanti', '+ उचंती जारी करें')}
             </button>
           </form>
 
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="bg-slate-50 border-b border-[#CBD5E1] h-[32px] text-slate-600 font-semibold">
-                <th className="px-3">Date</th>
-                <th className="px-3">Staff / Driver / Agent</th>
-                <th className="px-3">Purpose / Settlement Detail</th>
-                <th className="px-3 text-right">Amount (₹)</th>
-                <th className="px-3">Status</th>
-                <th className="px-3 text-right">One-Click Settle</th>
+                <th className="px-3">{tr(lang, 'Date', 'तिथि')}</th>
+                <th className="px-3">{tr(lang, 'Staff / Driver / Agent', 'कर्मचारी / ड्राइवर / एजेंट')}</th>
+                <th className="px-3">{tr(lang, 'Purpose / Settlement Detail', 'उद्देश्य / समायोजन विवरण')}</th>
+                <th className="px-3 text-right">{t(lang, 'amountRupee')}</th>
+                <th className="px-3">{tr(lang, 'Status', 'स्थिति')}</th>
+                <th className="px-3 text-right">{tr(lang, 'One-Click Settle', 'त्वरित समायोजन')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
               {uchantiSummary.active.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="px-3 py-6 text-center text-slate-500">
-                    No temporary Uchanti advances recorded yet. Issue an advance above to track unbilled cash given to drivers or staff.
+                    {tr(
+                      lang,
+                      'No temporary Uchanti advances recorded yet. Issue an advance above to track unbilled cash given to drivers or staff.',
+                      'अभी तक कोई उचंती अग्रिम दर्ज नहीं है। कर्मचारी या ड्राइवर को दिए अस्थायी नकद हेतु ऊपर दर्ज करें।'
+                    )}
                   </td>
                 </tr>
               ) : (
@@ -1380,13 +1566,19 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                         <div>{u.purpose}</div>
                         {u.status === 'settled' && (
                           <div className="text-[10.5px] text-[#047857]">
-                            Settled on {u.settledDate ? formatDisplayDate(u.settledDate) : '—'} via{' '}
+                            {tr(lang, 'Settled on', 'समायोजन तिथि')}{' '}
+                            {u.settledDate ? formatDisplayDate(u.settledDate) : '—'}{' '}
+                            {tr(lang, 'via', 'माध्यम:')}{' '}
                             <strong>
                               {u.settlementMode === 'cash_return'
-                                ? 'Cash Return'
+                                ? tr(lang, 'Cash Return', 'नकद वापसी')
                                 : u.settlementMode === 'expense'
-                                  ? 'Shop Expense'
-                                  : `Party Ledger (${u.settlementTargetPartyName || 'Party'})`}
+                                  ? tr(lang, 'Shop Expense', 'दुकान खर्च')
+                                  : tr(
+                                      lang,
+                                      `Party Ledger (${u.settlementTargetPartyName || 'Party'})`,
+                                      `पार्टी खाता (${u.settlementTargetPartyName || 'पार्टी'})`
+                                    )}
                             </strong>
                             {u.settlementNotes ? ` · ${u.settlementNotes}` : ''}
                           </div>
@@ -1398,12 +1590,12 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                       <td className="px-3">
                         {u.status === 'open' ? (
                           <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-300 text-amber-800 text-[10.5px] font-bold">
-                            OPEN
+                            {tr(lang, 'OPEN', 'बकाया')}
                           </span>
                         ) : (
                           <span className="px-1.5 py-0.5 rounded bg-[#ECFDF5] border border-emerald-200 text-[#047857] text-[10.5px] font-bold inline-flex items-center gap-1">
                             <CheckCircle2 className="w-3 h-3" />
-                            SETTLED
+                            {tr(lang, 'SETTLED', 'चुकता')}
                           </span>
                         )}
                       </td>
@@ -1419,10 +1611,10 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                             }}
                             className="h-[26px] px-2.5 rounded bg-[#047857] hover:bg-emerald-800 text-white text-[11px] font-semibold"
                           >
-                            Settle Uchanti
+                            {tr(lang, 'Settle Uchanti', 'उचंती चुकता करें')}
                           </button>
                         ) : (
-                          <span className="text-[11px] text-slate-400">Closed</span>
+                          <span className="text-[11px] text-slate-400">{tr(lang, 'Closed', 'बंद')}</span>
                         )}
                       </td>
                     </tr>
@@ -1431,31 +1623,35 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                         <td colSpan={6} className="px-3 py-2">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="text-[11px] font-bold text-slate-800">
-                              Settle {formatINR(u.amountGiven)} ({u.holderName}) into:
+                              {tr(
+                                lang,
+                                `Settle ${formatINR(u.amountGiven)} (${u.holderName}) into:`,
+                                `${formatINR(u.amountGiven)} (${u.holderName}) का समायोजन करें:`
+                              )}
                             </span>
                             <select
-                              aria-label="Uchanti Settlement Mode"
+                              aria-label={tr(lang, 'Uchanti Settlement Mode', 'उचंती समायोजन माध्यम')}
                               value={settleMode}
                               onChange={(e) => setSettleMode(e.target.value as UchantiSettlementMode)}
                               className="h-[30px] px-2 text-xs bg-white border border-[#CBD5E1] rounded"
                             >
-                              <option value="cash_return">Cash Return to Rokad (Jama)</option>
-                              <option value="expense">Book as Shop Expense (0 Cash Impact)</option>
-                              <option value="party_ledger">Transfer to Party Ledger</option>
+                              <option value="cash_return">{tr(lang, 'Cash Return to Rokad (Jama)', 'रोकड़ में नकद वापसी (जमा)')}</option>
+                              <option value="expense">{tr(lang, 'Book as Shop Expense (0 Cash Impact)', 'दुकान खर्च में लिखें')}</option>
+                              <option value="party_ledger">{tr(lang, 'Transfer to Party Ledger', 'पार्टी खाते में स्थानांतरित करें')}</option>
                             </select>
                             {settleMode === 'party_ledger' && (
                               <select
-                                aria-label="Target Party for Uchanti"
+                                aria-label={tr(lang, 'Target Party for Uchanti', 'उचंती हेतु पार्टी खाता')}
                                 value={settlePartyId}
                                 onChange={(e) => setSettlePartyId(e.target.value)}
                                 className="h-[30px] px-2 text-xs bg-white border border-[#CBD5E1] rounded"
                               >
                                 {activeParties.length === 0 ? (
-                                  <option value="">-- Create a party first --</option>
+                                  <option value="">{tr(lang, '-- Create a party first --', '-- पहले पार्टी खाता बनाएँ --')}</option>
                                 ) : (
                                   activeParties.map((p) => (
                                     <option key={p.id} value={p.id}>
-                                      {p.name}
+                                      {lang === 'hi' ? p.nameHi || p.name : p.name}
                                     </option>
                                   ))
                                 )}
@@ -1464,7 +1660,7 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                             <input
                               value={settleNotes}
                               onChange={(e) => setSettleNotes(e.target.value)}
-                              placeholder="Settlement remark / bill ref"
+                              placeholder={tr(lang, 'Settlement remark / bill ref', 'समायोजन विवरण / बिल संदर्भ')}
                               className="flex-1 min-w-[160px] h-[30px] px-2 text-xs bg-white border border-[#CBD5E1] rounded"
                             />
                             <button
@@ -1472,14 +1668,14 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
                               onClick={() => void handleConfirmSettleUchanti(u)}
                               className="h-[30px] px-3 rounded bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-semibold"
                             >
-                              Confirm Settle
+                              {tr(lang, 'Confirm Settle', 'समायोजन सहेजें')}
                             </button>
                             <button
                               type="button"
                               onClick={() => setSettlingUchantiId(null)}
                               className="h-[30px] px-2.5 rounded border border-[#CBD5E1] bg-white text-xs text-slate-600"
                             >
-                              Cancel
+                              {t(lang, 'cancel')}
                             </button>
                           </div>
                         </td>
@@ -1498,27 +1694,29 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
         <div className="bg-white border border-[#CBD5E1] rounded overflow-hidden">
           <div className="px-3 py-2 bg-slate-50 border-b border-[#CBD5E1] flex items-center justify-between text-xs">
             <span className="font-bold text-slate-900">
-              Month-Wise Day Book Register ({selectedMonth})
+              {tr(lang, `Month-Wise Day Book Register (${selectedMonth})`, `मासिक रोजनामचा रजिस्टर (${selectedMonth})`)}
             </span>
-            <span className="text-slate-500">Click any date to open its Rokad Panna</span>
+            <span className="text-slate-500">
+              {tr(lang, 'Click any date to open its Rokad Panna', 'रोकड़ पन्ना खोलने हेतु किसी भी तिथि पर क्लिक करें')}
+            </span>
           </div>
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="bg-slate-50 border-b border-[#CBD5E1] h-[32px] text-slate-600 font-semibold">
-                <th className="px-3">Date</th>
-                <th className="px-3 text-right">Bills</th>
-                <th className="px-3 text-right">Sales Total</th>
-                <th className="px-3 text-right">Purchase Total</th>
-                <th className="px-3 text-right text-[#047857]">Jama (Cash In)</th>
-                <th className="px-3 text-right text-[#B91C1C]">Naam (Cash Out)</th>
-                <th className="px-3 text-right">Net Cash Flow</th>
+                <th className="px-3">{tr(lang, 'Date', 'तिथि')}</th>
+                <th className="px-3 text-right">{tr(lang, 'Bills', 'बिल')}</th>
+                <th className="px-3 text-right">{tr(lang, 'Sales Total', 'कुल बिक्री')}</th>
+                <th className="px-3 text-right">{tr(lang, 'Purchase Total', 'कुल खरीद')}</th>
+                <th className="px-3 text-right text-[#047857]">{tr(lang, 'Jama (Cash In)', 'जमा (रोकड़ आवक)')}</th>
+                <th className="px-3 text-right text-[#B91C1C]">{tr(lang, 'Naam (Cash Out)', 'नाम (रोकड़ जावक)')}</th>
+                <th className="px-3 text-right">{tr(lang, 'Net Cash Flow', 'शुद्ध नकद प्रवाह')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 font-mono">
               {monthDays.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="px-3 py-6 text-center font-sans text-slate-500">
-                    No vouchers recorded in {selectedMonth}.
+                    {tr(lang, `No vouchers recorded in ${selectedMonth}.`, `${selectedMonth} में कोई वाउचर दर्ज नहीं है।`)}
                   </td>
                 </tr>
               ) : (
@@ -1555,15 +1753,23 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="transfer-date-title">
           <div className="bg-white border border-[#CBD5E1] rounded max-w-sm w-full overflow-hidden">
             <div className="bg-[#0F172A] text-white px-4 py-2.5 flex items-center justify-between text-xs font-semibold">
-              <span id="transfer-date-title">Transfer Day&apos;s Rokad Entries</span>
-              <button type="button" onClick={() => setShowTransferModal(false)} aria-label="Close transfer modal">
+              <span id="transfer-date-title">{tr(lang, "Transfer Day's Rokad Entries", 'रोकड़ एंट्रियों की तिथि स्थानांतरण')}</span>
+              <button type="button" onClick={() => setShowTransferModal(false)} aria-label={t(lang, 'close')}>
                 <X className="w-4 h-4" />
               </button>
             </div>
             <form onSubmit={handleTransferDay} className="p-4 space-y-3 text-xs">
               <p className="text-slate-600">
-                Move all {cashSummary.dayEntries.length} entries from{' '}
-                <strong className="font-mono">{formatDisplayDate(selectedDate)}</strong> to:
+                {lang === 'hi' ? (
+                  <>
+                    <strong className="font-mono">{formatDisplayDate(selectedDate)}</strong> की सभी {cashSummary.dayEntries.length} एंट्रियाँ इस तिथि पर भेजें:
+                  </>
+                ) : (
+                  <>
+                    Move all {cashSummary.dayEntries.length} entries from{' '}
+                    <strong className="font-mono">{formatDisplayDate(selectedDate)}</strong> to:
+                  </>
+                )}
               </p>
               <input
                 type="date"
@@ -1574,10 +1780,10 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
               {transferFeedback && <p className="text-[#047857] font-medium">{transferFeedback}</p>}
               <div className="flex justify-end gap-2">
                 <button type="button" onClick={() => setShowTransferModal(false)} className="h-[32px] px-3 border border-[#CBD5E1] rounded">
-                  Cancel
+                  {t(lang, 'cancel')}
                 </button>
                 <button type="submit" className="h-[32px] px-3 bg-[#0F172A] text-white font-semibold rounded">
-                  Transfer
+                  {tr(lang, 'Transfer', 'स्थानांतरित करें')}
                 </button>
               </div>
             </form>
@@ -1588,7 +1794,8 @@ export const RokadPannaView: React.FC<RokadPannaViewProps> = ({
       {/* Document Scan / Attachment Modal */}
       {attachTarget && (
         <ScanAttachModal
-          title={`${attachTarget.voucherNo || 'Rokad'} — ${attachTarget.partyName}`}
+          lang={lang}
+          title={`${attachTarget.voucherNo || tr(lang, 'Rokad', 'रोकड़')} — ${lang === 'hi' ? translateSystemAccount(lang, attachTarget.partyNameHi || attachTarget.partyName) : translateSystemAccount(lang, attachTarget.partyName)}`}
           attachments={attachTarget.attachments ?? []}
           onAdd={async (att) => {
             const updated: RokadEntry = {

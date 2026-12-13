@@ -20,12 +20,19 @@ import type {
   RokadEntry,
   UchantiEntry,
 } from '../types/models';
-import { formatINR } from '../i18n/translations';
+import {
+  formatINR,
+  tr,
+  translatePaymentMode,
+  translateSystemAccount,
+  translateUnit,
+} from '../i18n/translations';
 import type { BahiPrintFormat } from './BahiPrintModal';
 
 export interface CommandPaletteAction {
   id: string;
-  group: 'Quick Action' | 'Party / Khata' | 'Inventory Item' | 'Bill / Invoice' | 'Rokad & Uchanti';
+  group: 'quick' | 'party' | 'item' | 'invoice' | 'rokad';
+  groupLabel: string;
   title: string;
   subtitle: string;
   badge?: string;
@@ -72,69 +79,83 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   }, []);
 
   const allEntries = useMemo<CommandPaletteAction[]>(() => {
+    const grpQuick = tr(lang, 'Quick Action', 'त्वरित कार्य');
+    const grpParty = tr(lang, 'Party / Khata', 'पार्टी / खाता');
+    const grpItem = tr(lang, 'Inventory Item', 'स्टॉक आइटम');
+    const grpBill = tr(lang, 'Bill / Invoice', 'बिल / बीजक');
+    const grpRokad = tr(lang, 'Rokad & Uchanti', 'रोकड़ व उचंती');
+
     const quick: CommandPaletteAction[] = [
       {
         id: 'qa_sale',
-        group: 'Quick Action',
-        title: lang === 'hi' ? 'नया बिक्री बिल (Quick Sale)' : 'New Sale Invoice (Bikri Bill)',
-        subtitle: 'Open high-speed GST / Wholesale POS billing grid',
+        group: 'quick',
+        groupLabel: grpQuick,
+        title: tr(lang, 'New Sale Invoice', 'नया बिक्री बिल'),
+        subtitle: tr(lang, 'Open high-speed GST / Wholesale POS billing grid', 'तेज़ जीएसटी / थोक बिक्री बिलिंग स्क्रीन खोलें'),
         badge: 'F2',
         onSelect: () => onNavigate('sale'),
       },
       {
         id: 'qa_purchase',
-        group: 'Quick Action',
-        title: lang === 'hi' ? 'खरीद बिल (Quick Purchase)' : 'New Purchase Bill (Kharid)',
-        subtitle: 'Enter supplier inward bill & update godown stock',
+        group: 'quick',
+        groupLabel: grpQuick,
+        title: tr(lang, 'New Purchase Bill', 'नया खरीद बिल'),
+        subtitle: tr(lang, 'Enter supplier inward bill & update godown stock', 'सप्लायर खरीद बिल दर्ज करें व गोदाम स्टॉक अपडेट करें'),
         badge: 'F3',
         onSelect: () => onNavigate('purchase'),
       },
       {
         id: 'qa_rokad',
-        group: 'Quick Action',
-        title: lang === 'hi' ? 'रोकड़ पन्ना (Rokad Panna Cashbook)' : 'Open Rokad Panna (Jama / Naam)',
-        subtitle: 'Two-column cash book, Holayti petty cash & Uchanti advances',
+        group: 'quick',
+        groupLabel: grpQuick,
+        title: tr(lang, 'Open Rokad Panna', 'रोकड़ पन्ना खोलें'),
+        subtitle: tr(lang, 'Two-column cash book, Holayti petty cash & Uchanti advances', 'दो-स्तंभ रोकड़ बही, होलायती और उचंती खाता'),
         badge: 'F4',
         onSelect: () => onNavigate('rokad'),
       },
       {
         id: 'qa_new_party',
-        group: 'Quick Action',
-        title: lang === 'hi' ? 'नया खाता बनाएं (Create Naya Khata)' : 'Create Naya Khata (Inline Party Master)',
-        subtitle: 'Add customer, supplier, expense, or bank ledger with GSTIN check',
-        badge: 'Alt+C',
+        group: 'quick',
+        groupLabel: grpQuick,
+        title: tr(lang, 'Create New Party / Khata', 'नया पार्टी खाता बनाएँ'),
+        subtitle: tr(lang, 'Add customer, supplier, expense, or bank ledger with GSTIN check', 'ग्राहक, सप्लायर, खर्च या बैंक खाता जोड़ें'),
+        badge: tr(lang, 'Alt+C', 'नया'),
         onSelect: () => onOpenQuickParty(),
       },
       {
         id: 'qa_bahi_print',
-        group: 'Quick Action',
-        title: 'Print Traditional Bahi (Rokad Panna / Jama Bahi / Nakal Bahi)',
-        subtitle: 'A4 handwritten-style register print engine',
-        badge: 'Print',
+        group: 'quick',
+        groupLabel: grpQuick,
+        title: tr(lang, 'Print Traditional Bahi', 'पारंपरिक बही प्रिंट करें'),
+        subtitle: tr(lang, 'Rokad Panna, Jama Bahi, Nakal Bahi & Day Book print engine', 'रोकड़ पन्ना, जमा बही, नकल बही और रोजनामचा प्रिंट'),
+        badge: tr(lang, 'Print', 'प्रिंट'),
         onSelect: () => onOpenBahiPrint('rokad_panna'),
       },
       {
         id: 'qa_takada',
-        group: 'Quick Action',
-        title: 'Parties & Purja-by-Purja Takada / Fardi',
-        subtitle: 'Route-wise outstanding slips with UPI QR & WhatsApp share',
+        group: 'quick',
+        groupLabel: grpQuick,
+        title: tr(lang, 'Parties & Takada Fardi', 'पार्टी व तकादा फर्दी'),
+        subtitle: tr(lang, 'Route-wise outstanding slips with UPI QR & WhatsApp share', 'मार्ग-वार बकाया पर्ची, यूपीआई क्यूआर व व्हाट्सएप संदेश'),
         badge: 'F5',
         onSelect: () => onNavigate('parties'),
       },
       {
         id: 'qa_health',
-        group: 'Quick Action',
-        title: 'Data Health & Recompile (Mistake Finder)',
-        subtitle: 'Audit negative cash/stock, missing HSN, duplicates & open Uchanti',
-        badge: 'Audit',
+        group: 'quick',
+        groupLabel: grpQuick,
+        title: tr(lang, 'Data Health & Audit', 'डेटा स्वास्थ्य व त्रुटि जांच'),
+        subtitle: tr(lang, 'Audit negative cash/stock, missing HSN, duplicates & open Uchanti', 'नकारात्मक रोकड़/स्टॉक, एचएसएन, डुप्लिकेट और बकाया उचंती जाँच'),
+        badge: tr(lang, 'Audit', 'जाँच'),
         onSelect: () => onOpenHealthDrawer(),
       },
       {
         id: 'qa_reports',
-        group: 'Quick Action',
-        title: 'GST (GSTR-1/2B/3B) & Mahajani / Western Final Accounts',
-        subtitle: 'Trial Balance, Trading & P&L, Balance Sheet, Cash Flow',
-        badge: 'Reports',
+        group: 'quick',
+        groupLabel: grpQuick,
+        title: tr(lang, 'GST & Final Accounts', 'जीएसटी व फाइनल खाते'),
+        subtitle: tr(lang, 'Trial Balance, Trading & P&L, Balance Sheet, Cash Flow', 'तलपट, व्यापार व लाभ-हानि, तुलन-पत्र और नकद प्रवाह'),
+        badge: tr(lang, 'Reports', 'रिपोर्ट'),
         onSelect: () => onNavigate('reports'),
       },
     ];
@@ -143,12 +164,24 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       .filter((p) => !p.is_deleted)
       .map((p) => {
         const bal = partyBalances[p.id] ?? 0;
-        const side = bal >= 0 ? 'Lena' : 'Dena';
+        const side = bal >= 0 ? tr(lang, 'Lena', 'लेना') : tr(lang, 'Dena', 'देना');
+        const pName = lang === 'hi' ? p.nameHi || p.name : p.name;
+        const roleLabel =
+          p.role === 'customer'
+            ? tr(lang, 'Customer', 'ग्राहक')
+            : p.role === 'supplier'
+              ? tr(lang, 'Supplier', 'सप्लायर')
+              : p.role === 'both'
+                ? tr(lang, 'Both', 'दोनों')
+                : p.role === 'bank'
+                  ? tr(lang, 'Bank', 'बैंक')
+                  : tr(lang, 'Expense', 'खर्च');
         return {
           id: `pty_${p.id}`,
-          group: 'Party / Khata',
-          title: `${p.name}${p.alias ? ` (${p.alias})` : ''}`,
-          subtitle: [p.role, p.city, p.area, p.gstin || p.phone].filter(Boolean).join(' · '),
+          group: 'party',
+          groupLabel: grpParty,
+          title: `${pName}${p.alias ? ` (${p.alias})` : ''}`,
+          subtitle: [roleLabel, p.city, p.area, p.gstin || p.phone].filter(Boolean).join(' · '),
           badge: `${formatINR(Math.abs(bal))} ${side}`,
           onSelect: () => onNavigate('parties'),
         };
@@ -160,10 +193,15 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         const stock = Object.values(i.godownStock).reduce((s, q) => s + q, 0);
         return {
           id: `itm_${i.id}`,
-          group: 'Inventory Item',
-          title: i.name,
-          subtitle: `HSN ${i.hsnCode || '—'} · GST ${i.gstPercent}% · Whsl ${formatINR(i.wholesaleRate)} · Retail ${formatINR(i.retailRate)}`,
-          badge: `${stock} ${i.secondaryUnit}`,
+          group: 'item',
+          groupLabel: grpItem,
+          title: lang === 'hi' ? i.nameHi || i.name : i.name,
+          subtitle: tr(
+            lang,
+            `HSN ${i.hsnCode || '—'} · GST ${i.gstPercent}% · Whsl ${formatINR(i.wholesaleRate)} · Retail ${formatINR(i.retailRate)}`,
+            `एचएसएन ${i.hsnCode || '—'} · जीएसटी ${i.gstPercent}% · थोक ${formatINR(i.wholesaleRate)} · खुदरा ${formatINR(i.retailRate)}`
+          ),
+          badge: `${stock} ${translateUnit(lang, i.secondaryUnit)}`,
           onSelect: () => onNavigate('inventory'),
         };
       });
@@ -173,9 +211,14 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       .slice(0, 40)
       .map((inv) => ({
         id: `inv_${inv.id}`,
-        group: 'Bill / Invoice',
-        title: `${inv.invoiceNo} — ${inv.partyName}`,
-        subtitle: `${inv.type.toUpperCase()} · ${inv.date} · ${inv.lines.length} items (Click to Preview/Print)`,
+        group: 'invoice',
+        groupLabel: grpBill,
+        title: `${inv.invoiceNo} — ${translateSystemAccount(lang, inv.partyName)}`,
+        subtitle: tr(
+          lang,
+          `${inv.date} · ${inv.lines.length} items (Click to Print)`,
+          `${inv.date} · ${inv.lines.length} आइटम (प्रिंट हेतु क्लिक करें)`
+        ),
         badge: formatINR(inv.grandTotal),
         onSelect: () => onOpenInvoicePrint(inv),
       }));
@@ -185,9 +228,10 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       .slice(0, 20)
       .map((u) => ({
         id: `uch_${u.id}`,
-        group: 'Rokad & Uchanti',
-        title: `Uchanti: ${u.holderName} (${u.status.toUpperCase()})`,
-        subtitle: `${u.date} · ${u.purpose || 'Temporary advance'}`,
+        group: 'rokad',
+        groupLabel: grpRokad,
+        title: `${tr(lang, 'Uchanti', 'उचंती')}: ${u.holderName} (${u.status === 'open' ? tr(lang, 'OPEN', 'बकाया') : tr(lang, 'SETTLED', 'चुकता')})`,
+        subtitle: `${u.date} · ${u.purpose || tr(lang, 'Temporary advance', 'अस्थायी अग्रिम')}`,
         badge: formatINR(u.amountGiven),
         onSelect: () => onNavigate('rokad'),
       }));
@@ -197,9 +241,10 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       .slice(0, 25)
       .map((r) => ({
         id: `rkd_${r.id}`,
-        group: 'Rokad & Uchanti',
-        title: `${r.side === 'jama' ? 'JAMA' : 'NAAM'}: ${r.partyName} (${r.voucherNo || r.id.slice(-4)})`,
-        subtitle: `${r.date} · ${r.paymentChannel.toUpperCase()} · ${r.narration || 'Cashbook voucher'}`,
+        group: 'rokad',
+        groupLabel: grpRokad,
+        title: `${r.side === 'jama' ? tr(lang, 'JAMA', 'जमा') : tr(lang, 'NAAM', 'नाम')}: ${lang === 'hi' ? translateSystemAccount(lang, r.partyNameHi || r.partyName) : translateSystemAccount(lang, r.partyName)} (${r.voucherNo || r.id.slice(-4)})`,
+        subtitle: `${r.date} · ${translatePaymentMode(lang, r.paymentChannel)} · ${r.narration || tr(lang, 'Cashbook voucher', 'रोकड़ वाउचर')}`,
         badge: formatINR(r.cashAmount),
         onSelect: () => onNavigate('rokad'),
       }));
@@ -226,8 +271,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     const terms = q.split(/\s+/).filter(Boolean);
     return allEntries
       .filter((entry) => {
-        const hay = `${entry.group} ${entry.title} ${entry.subtitle} ${entry.badge ?? ''}`.toLowerCase();
-        return terms.every((t) => hay.includes(t));
+        const hay = `${entry.groupLabel} ${entry.title} ${entry.subtitle} ${entry.badge ?? ''}`.toLowerCase();
+        return terms.every((term) => hay.includes(term));
       })
       .slice(0, 24);
   }, [allEntries, query]);
@@ -245,13 +290,13 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
 
   const groupIcon = (group: CommandPaletteAction['group']) => {
     switch (group) {
-      case 'Party / Khata':
+      case 'party':
         return <Users className="w-3.5 h-3.5 text-indigo-600" />;
-      case 'Inventory Item':
+      case 'item':
         return <Package className="w-3.5 h-3.5 text-amber-600" />;
-      case 'Bill / Invoice':
+      case 'invoice':
         return <Receipt className="w-3.5 h-3.5 text-emerald-700" />;
-      case 'Rokad & Uchanti':
+      case 'rokad':
         return <BookOpen className="w-3.5 h-3.5 text-slate-600" />;
       default:
         return <FileSpreadsheet className="w-3.5 h-3.5 text-slate-800" />;
@@ -289,21 +334,23 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={
-              lang === 'hi'
-                ? 'खोजें: पार्टी, आइटम, बिल #, रोकड़, उचंती, या कमांड (Ctrl+K)...'
-                : 'Jump to Party, Item, Bill #, Rokad, Uchanti, Print Bahi, or Action…'
-            }
+            placeholder={tr(
+              lang,
+              'Jump to Party, Item, Bill #, Rokad, Uchanti, Print Bahi, or Action…',
+              'खोजें: पार्टी, आइटम, बिल संख्या, रोकड़, उचंती या बही प्रिंट…'
+            )}
             className="flex-1 bg-transparent border-none text-[13px] text-slate-900 placeholder:text-slate-400 focus:outline-none focus:shadow-none focus:bg-transparent"
           />
-          <kbd className="px-1.5 py-0.5 text-[10px] font-mono bg-white border border-slate-300 rounded text-slate-500">
-            ESC
-          </kbd>
+          {lang !== 'hi' && (
+            <kbd className="px-1.5 py-0.5 text-[10px] font-mono bg-white border border-slate-300 rounded text-slate-500">
+              ESC
+            </kbd>
+          )}
           <button
             type="button"
             onClick={onClose}
             className="text-slate-500 hover:text-slate-800 p-0.5"
-            aria-label="Close Command Palette"
+            aria-label={tr(lang, 'Close Command Palette', 'खोज बंद करें')}
           >
             <X className="w-4 h-4" />
           </button>
@@ -312,7 +359,11 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         <div className="max-h-[390px] overflow-y-auto divide-y divide-slate-100">
           {filtered.length === 0 ? (
             <div className="p-8 text-center text-[12px] text-slate-500">
-              No matching parties, items, bills, or commands for &ldquo;{query}&rdquo;.
+              {tr(
+                lang,
+                `No matching parties, items, bills, or commands for "${query}".`,
+                `"${query}" से मेल खाता कोई खाता, आइटम या बिल नहीं मिला।`
+              )}
             </div>
           ) : (
             filtered.map((item, idx) => {
@@ -350,8 +401,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
-                    <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                      {item.group}
+                    <span className="text-[10px] font-semibold tracking-wide text-slate-400">
+                      {item.groupLabel}
                     </span>
                     {item.badge && (
                       <span className="px-1.5 py-0.5 rounded border border-slate-200 bg-slate-100 font-mono tabular-nums text-[11px] font-semibold text-slate-700">
@@ -368,16 +419,15 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         <div className="px-3.5 py-2 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-[11px] text-slate-500">
           <div className="flex items-center gap-3">
             <span>
-              <kbd className="px-1 bg-white border border-slate-300 rounded font-mono text-[10px]">↑↓</kbd> Navigate
+              <kbd className="px-1 bg-white border border-slate-300 rounded font-mono text-[10px]">↑↓</kbd>{' '}
+              {tr(lang, 'Navigate', 'आगे-पीछे')}
             </span>
             <span>
-              <kbd className="px-1 bg-white border border-slate-300 rounded font-mono text-[10px]">Enter</kbd> Select
-            </span>
-            <span>
-              <kbd className="px-1 bg-white border border-slate-300 rounded font-mono text-[10px]">Alt+C</kbd> Naya Khata
+              <kbd className="px-1 bg-white border border-slate-300 rounded font-mono text-[10px]">↵</kbd>{' '}
+              {tr(lang, 'Select', 'चुनें')}
             </span>
           </div>
-          <span className="font-mono text-[10px]">Ctrl+K Command Palette</span>
+          <span className="text-[10.5px]">{tr(lang, 'Quick Search Palette', 'त्वरित खोज पैलेट')}</span>
         </div>
       </div>
     </div>

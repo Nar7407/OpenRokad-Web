@@ -51,7 +51,15 @@ import {
   saveRokadEntry,
   saveTdsEntry,
 } from '../db/database';
-import { formatDisplayDate, formatINR, todayISO } from '../i18n/translations';
+import {
+  formatDisplayDate,
+  formatFinancialYear,
+  formatINR,
+  todayISO,
+  tr,
+  translateStateName,
+  translateSystemAccount,
+} from '../i18n/translations';
 import type { BahiPrintFormat } from './BahiPrintModal';
 
 interface ReportsViewProps {
@@ -80,7 +88,13 @@ type ReportTab =
   | 'daybook'
   | 'final_ac';
 
-
+const TDS_SECTION_HI: Record<TdsEntry['section'], string> = {
+  '194C': 'धारा 194C — ठेकेदार / परिवहन भुगतान',
+  '194J': 'धारा 194J — पेशेवर / तकनीकी सेवा शुल्क',
+  '194H': 'धारा 194H — कमीशन व दलाली',
+  '194I': 'धारा 194I — किराया भुगतान',
+  '194Q': 'धारा 194Q — माल खरीद पर स्रोत कर',
+};
 
 export const ReportsView: React.FC<ReportsViewProps> = ({
   lang,
@@ -127,8 +141,30 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const [bankCsv, setBankCsv] = useState('');
 
   const isWestern = notation === 'western';
-  const lblNaam = isWestern ? 'Debit (Dr)' : lang === 'hi' ? 'नाम (लेना +)' : 'Naam (Lena +)';
-  const lblJama = isWestern ? 'Credit (Cr)' : lang === 'hi' ? 'जमा (देना +)' : 'Jama (Dena +)';
+  const lblNaam = isWestern
+    ? tr(lang, 'Debit (Dr)', 'डेबिट')
+    : tr(lang, 'Naam (Lena +)', 'नाम (लेना +)');
+  const lblJama = isWestern
+    ? tr(lang, 'Credit (Cr)', 'क्रेडिट')
+    : tr(lang, 'Jama (Dena +)', 'जमा (देना +)');
+
+  const translateCategory = (cat: string) => {
+    if (lang === 'en') return cat;
+    const c = cat.toLowerCase();
+    if (c === 'asset') return 'संपत्ति';
+    if (c === 'liability') return 'दायित्व';
+    if (c === 'income') return 'आय';
+    if (c === 'expense') return 'खर्च';
+    if (c === 'party') return 'पार्टी';
+    if (c === 'capital') return 'पूंजी';
+    return cat;
+  };
+
+  const translateSlabLabel = (gstRate: number, fallback: string) => {
+    if (lang === 'en') return fallback;
+    if (gstRate === 0) return 'कर-मुक्त (0%)';
+    return `जीएसटी ${gstRate}% स्लैब`;
+  };
 
   const taxWiseRows = useMemo(() => computeTaxWiseTradingAccount(invoices), [invoices]);
   const pnl = useMemo(() => computeProfitAndLoss(journals, invoices, items), [journals, invoices, items]);
@@ -136,14 +172,19 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   const trialBalance = useMemo(() => computeTrialBalance(journals), [journals]);
   const stockVal = useMemo(() => computeStockValuation(items), [items]);
 
-  // Broad Account Head Trading summary (zero subledger design)
+  // Broad Account Head Trading summary
   const accountHeadSummary = useMemo(() => {
-    const itemHeadMap = new Map(items.map((i) => [i.id, i.accountHead || i.category || 'General Trading A/c']));
+    const fallbackHead = tr(lang, 'General Trading A/c', 'सामान्य व्यापार खाता');
+    const itemHeadMap = new Map(items.map((i) => [i.id, i.accountHead || i.category || fallbackHead]));
     const agg = new Map<string, { head: string; sales: number; purchases: number; grossDiff: number }>();
     for (const inv of invoices) {
       if (inv.is_deleted || (inv.type !== 'sale' && inv.type !== 'purchase')) continue;
       for (const l of inv.lines) {
-        const head = itemHeadMap.get(l.itemId) || 'General Trading A/c';
+        const rawHead = itemHeadMap.get(l.itemId) || fallbackHead;
+        const head =
+          lang === 'hi' && (rawHead === 'Trading Goods A/c' || rawHead === 'General Trading A/c')
+            ? 'सामान्य व्यापार खाता'
+            : rawHead;
         const rec = agg.get(head) ?? { head, sales: 0, purchases: 0, grossDiff: 0 };
         if (inv.type === 'sale') rec.sales += l.taxableValue;
         else rec.purchases += l.taxableValue;
@@ -152,7 +193,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       }
     }
     return Array.from(agg.values()).sort((a, b) => b.sales - a.sales);
-  }, [items, invoices]);
+  }, [items, invoices, lang]);
 
   // RCM invoices summary
   const rcmTotalTax = useMemo(() => {
@@ -161,7 +202,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       .reduce((s, i) => s + i.totalCgst + i.totalSgst + i.totalIgst, 0);
   }, [invoices]);
 
-  // GSTR-2B parsed & matched (supports JSON array, portal B2B JSON, or GSTR-2B CSV)
+  // GSTR-2B parsed & matched
   const gstr2bResults = useMemo(() => {
     const raw = gstr2bJson.trim();
     if (!raw) return [];
@@ -189,17 +230,23 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       if (file.name.toLowerCase().endsWith('.csv')) {
         const rows = parseGstr2bCsv(text);
         if (rows.length === 0) {
-          notify('No valid GSTR-2B invoice rows found in CSV.');
+          notify(tr(lang, 'No valid GSTR-2B invoice rows found in CSV.', 'फ़ाइल में कोई मान्य जीएसटीआर-2बी प्रविष्टि नहीं मिली।'));
         } else {
           setGstr2bJson(JSON.stringify(rows, null, 2));
-          notify(`Loaded ${rows.length} GSTR-2B rows from ${file.name} and reconciled.`);
+          notify(
+            tr(
+              lang,
+              `Loaded ${rows.length} GSTR-2B rows from ${file.name} and reconciled.`,
+              `${file.name} से ${rows.length} जीएसटीआर-2बी प्रविष्टियाँ लोड व मिलान की गईं।`
+            )
+          );
         }
       } else {
         setGstr2bJson(text);
-        notify(`Loaded GSTR-2B JSON from ${file.name}.`);
+        notify(tr(lang, `Loaded GSTR-2B file ${file.name}.`, `जीएसटीआर-2बी फ़ाइल ${file.name} लोड हुई।`));
       }
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Unable to read GSTR-2B file.');
+      notify(err instanceof Error ? err.message : tr(lang, 'Unable to read GSTR-2B file.', 'जीएसटीआर-2बी फ़ाइल पढ़ी नहीं जा सकी।'));
     } finally {
       e.target.value = '';
     }
@@ -241,12 +288,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   // One-click Monthly GST & RCM Auto-Posting
   const handleAutoPostMonthlyGst = async () => {
     if (!activeUser.canCreate) {
-      notify('Current user role is Read-Only.');
+      notify(tr(lang, 'Current user role is Read-Only.', 'वर्तमान उपयोगकर्ता को केवल देखने का अधिकार है।'));
       return;
     }
     const netPayable = Math.max(0, gst.gstr3b.netTaxPayable) + rcmTotalTax;
     if (netPayable <= 0) {
-      notify('Net GST + RCM Payable is ₹0.00 (ITC covers Output GST). No challan needed.');
+      notify(
+        tr(
+          lang,
+          'Net GST + RCM Payable is ₹0.00 (ITC covers Output GST). No challan needed.',
+          'शुद्ध देय जीएसटी + आरसीएम ₹0.00 है (इनपुट टैक्स क्रेडिट पर्याप्त है)। चालान आवश्यक नहीं।'
+        )
+      );
       return;
     }
     try {
@@ -256,27 +309,40 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         date: todayISO(),
         side: 'naam',
         partyId: 'sys_gst_out',
-        partyName: 'GST Electronic Cash Ledger (PMT-06)',
-        partyNameHi: 'GST चालान भुगतान (PMT-06)',
+        partyName: 'GST Electronic Cash Ledger',
+        partyNameHi: 'जीएसटी नकद चालान भुगतान',
         cashAmount: Math.round(netPayable * 100) / 100,
         discountAmount: 0,
         interestOrExpenseAmount: Math.round(netPayable * 100) / 100,
-        interestExpenseLabel: rcmTotalTax > 0 ? 'Monthly GST + RCM Challan' : 'Monthly GST Challan',
+        interestExpenseLabel:
+          rcmTotalTax > 0
+            ? tr(lang, 'Monthly GST + RCM Challan', 'मासिक जीएसटी व आरसीएम चालान')
+            : tr(lang, 'Monthly GST Challan', 'मासिक जीएसटी चालान'),
         paymentChannel: 'bank',
-        narration: `Auto-posted GST3B Net ${formatINR(gst.gstr3b.netTaxPayable)} + RCM ${formatINR(rcmTotalTax)}`,
+        narration: tr(
+          lang,
+          `Auto-posted GSTR-3B Net ${formatINR(gst.gstr3b.netTaxPayable)} + RCM ${formatINR(rcmTotalTax)}`,
+          `स्वतः दर्ज जीएसटीआर-3बी शुद्ध ${formatINR(gst.gstr3b.netTaxPayable)} + आरसीएम ${formatINR(rcmTotalTax)}`
+        ),
         updated_at: Date.now(),
       };
       await saveRokadEntry(entry);
-      notify(`Posted GST/RCM Liability Challan of ${formatINR(netPayable)} to Bank/Rokad.`);
+      notify(
+        tr(
+          lang,
+          `Posted GST/RCM Liability Challan of ${formatINR(netPayable)} to Bank/Rokad.`,
+          `${formatINR(netPayable)} का जीएसटी/आरसीएम चालान बैंक/रोकड़ में दर्ज हुआ।`
+        )
+      );
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to post GST entry.');
+      notify(err instanceof Error ? err.message : tr(lang, 'Failed to post GST entry.', 'जीएसटी प्रविष्टि दर्ज करने में विफल।'));
     }
   };
 
   const handleSaveTds = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeUser.canCreate) {
-      notify('Current user role cannot create TDS entries.');
+      notify(tr(lang, 'Current user role cannot create TDS entries.', 'वर्तमान भूमिका टीडीएस प्रविष्टि नहीं बना सकती।'));
       return;
     }
     const party = parties.find((p) => p.id === tdsPartyId) ?? parties[0];
@@ -289,36 +355,48 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         id: generateId('tds'),
         date: todayISO(),
         partyId: party.id,
-        partyName: party.name,
+        partyName: lang === 'hi' ? party.nameHi : party.name,
         section: tdsSection,
         grossAmount: gross,
         tdsRate: tdsPreview.tdsRate,
         tdsAmount: tdsPreview.tdsAmount,
         netPayable: tdsPreview.netPayable,
-        notes: tdsNotes.trim() || TDS_SECTIONS[tdsSection].label,
+        notes: tdsNotes.trim() || (lang === 'hi' ? TDS_SECTION_HI[tdsSection] : TDS_SECTIONS[tdsSection].label),
         updated_at: Date.now(),
       });
       setTdsNotes('');
-      notify(`TDS ${tdsSection} (${formatINR(tdsPreview.tdsAmount)}) recorded for ${party.name}.`);
+      notify(
+        tr(
+          lang,
+          `TDS ${tdsSection} (${formatINR(tdsPreview.tdsAmount)}) recorded for ${party.name}.`,
+          `${party.nameHi} के लिए धारा ${tdsSection} टीडीएस (${formatINR(tdsPreview.tdsAmount)}) दर्ज किया गया।`
+        )
+      );
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Error saving TDS entry.');
+      notify(err instanceof Error ? err.message : tr(lang, 'Error saving TDS entry.', 'टीडीएस सहेजने में त्रुटि।'));
     }
   };
 
   const handleRecalculateTds = async () => {
     if (!activeUser.canEdit) {
-      notify('Current user role cannot modify TDS records.');
+      notify(tr(lang, 'Current user role cannot modify TDS records.', 'वर्तमान भूमिका टीडीएस रिकॉर्ड नहीं बदल सकती।'));
       return;
     }
     const r = Number(recalcRate);
     if (!Number.isFinite(r) || r < 0) return;
     const count = await recalculateAndRepostTds(recalcSection, r);
-    notify(`Auto-deleted old ${recalcSection} entries & re-posted ${count} recalculated entries @ ${r}%.`);
+    notify(
+      tr(
+        lang,
+        `Auto-deleted old ${recalcSection} entries & re-posted ${count} recalculated entries @ ${r}%.`,
+        `धारा ${recalcSection} की पुरानी प्रविष्टियाँ हटाकर ${r}% दर से ${count} प्रविष्टियाँ पुनः दर्ज की गईं।`
+      )
+    );
   };
 
   const handleMarkBrsReconciled = async () => {
     if (!activeUser.canEdit) {
-      notify('Current user role cannot reconcile bank records.');
+      notify(tr(lang, 'Current user role cannot reconcile bank records.', 'वर्तमान भूमिका बैंक मिलान नहीं कर सकती।'));
       return;
     }
     const matchedIds = brsResults.filter((m) => m.status === 'matched' && m.matchedRokadId).map((m) => m.matchedRokadId!);
@@ -330,7 +408,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         count++;
       }
     }
-    notify(`Reconciled ${count} matched Bank/UPI entries in Rokad Panna.`);
+    notify(
+      tr(
+        lang,
+        `Reconciled ${count} matched Bank/UPI entries in Rokad Panna.`,
+        `रोकड़ पन्ना में ${count} मिलान हुई बैंक/यूपीआई प्रविष्टियाँ चिह्नित की गईं।`
+      )
+    );
   };
 
   const handleDraftVoucherFromBankRow = async (bankRow: {
@@ -341,14 +425,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     deposit: number;
   }) => {
     if (!activeUser.canCreate) {
-      notify('Current user role cannot create bank vouchers.');
+      notify(tr(lang, 'Current user role cannot create bank vouchers.', 'वर्तमान भूमिका बैंक वाउचर नहीं बना सकती।'));
       return;
     }
     const isDeposit = bankRow.deposit > 0;
     const amt = isDeposit ? bankRow.deposit : bankRow.withdrawal;
     if (amt <= 0) return;
 
-    // Try matching a party name mentioned inside the bank narration, otherwise use bank/suspense ledger
     const descLower = bankRow.description.toLowerCase();
     const matchedParty =
       parties.find(
@@ -358,8 +441,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       parties.find((p) => !p.is_deleted);
 
     const partyId = matchedParty?.id ?? 'bank_brs_suspense';
-    const partyName = matchedParty?.name ?? (isDeposit ? 'Bank Receipt (BRS)' : 'Bank Payment (BRS)');
-    const partyNameHi = matchedParty?.nameHi ?? partyName;
+    const partyName = matchedParty?.name ?? (isDeposit ? 'Bank Receipt' : 'Bank Payment');
+    const partyNameHi = matchedParty?.nameHi ?? (isDeposit ? 'बैंक आवक' : 'बैंक भुगतान');
     const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(bankRow.date) ? bankRow.date : todayISO();
 
     try {
@@ -378,14 +461,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         paymentChannel: 'bank',
         utrOrChequeNo: bankRow.referenceNo || undefined,
         bankReconciled: true,
-        narration: `BRS Draft: ${bankRow.description}${bankRow.referenceNo ? ` (${bankRow.referenceNo})` : ''}`,
+        narration: `${tr(lang, 'Bank Match:', 'बैंक मिलान:')} ${bankRow.description}${bankRow.referenceNo ? ` (${bankRow.referenceNo})` : ''}`,
         updated_at: Date.now(),
       });
       notify(
-        `Drafted ${isDeposit ? 'Jama (Receipt)' : 'Naam (Payment)'} bank voucher of ${formatINR(amt)} for "${partyName}" and reconciled.`
+        tr(
+          lang,
+          `Drafted ${isDeposit ? 'Jama (Receipt)' : 'Naam (Payment)'} bank voucher of ${formatINR(amt)} for "${partyName}" and reconciled.`,
+          `"${partyNameHi}" के लिए ${formatINR(amt)} का ${isDeposit ? 'जमा' : 'नाम'} बैंक वाउचर बनाकर मिलान किया गया।`
+        )
       );
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Unable to draft voucher from bank row.');
+      notify(err instanceof Error ? err.message : tr(lang, 'Unable to draft voucher from bank row.', 'बैंक पंक्ति से वाउचर नहीं बन सका।'));
     }
   };
 
@@ -427,17 +514,30 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
     for (const r of trialBalance.rows) {
       if (r.category === 'income' || r.category === 'expense') continue;
+      const lbl =
+        lang === 'hi'
+          ? translateSystemAccount(lang, r.accountId || r.accountNameHi || r.accountName)
+          : r.accountName;
       if (r.netAmount > 0) {
-        assets.push({ label: lang === 'hi' ? r.accountNameHi : r.accountName, amount: r.netAmount });
+        assets.push({ label: lbl, amount: r.netAmount });
       } else if (r.netAmount < 0) {
-        liabilities.push({ label: lang === 'hi' ? r.accountNameHi : r.accountName, amount: Math.abs(r.netAmount) });
+        liabilities.push({ label: lbl, amount: Math.abs(r.netAmount) });
       }
     }
-    assets.push({ label: lang === 'hi' ? 'अंतिम स्टॉक (FIFO मूल्यांकन)' : 'Closing Stock (FIFO Valuation)', amount: stockVal.totalFifoValue });
+    assets.push({
+      label: tr(lang, 'Closing Stock (FIFO Valuation)', 'अंतिम स्टॉक (क्रमबद्ध मूल्यांकन)'),
+      amount: stockVal.totalFifoValue,
+    });
     if (pnl.netProfit >= 0) {
-      liabilities.push({ label: lang === 'hi' ? 'शुद्ध लाभ (Net Profit)' : 'Net Profit (Transferred to Capital)', amount: pnl.netProfit });
+      liabilities.push({
+        label: tr(lang, 'Net Profit (Transferred to Capital)', 'शुद्ध लाभ (पूंजी खाते में अंतरित)'),
+        amount: pnl.netProfit,
+      });
     } else {
-      assets.push({ label: lang === 'hi' ? 'शुद्ध हानि (Net Loss)' : 'Net Loss', amount: Math.abs(pnl.netProfit) });
+      assets.push({
+        label: tr(lang, 'Net Loss', 'शुद्ध हानि'),
+        amount: Math.abs(pnl.netProfit),
+      });
     }
     return {
       assets,
@@ -448,18 +548,23 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
   }, [trialBalance, stockVal, pnl, lang]);
 
   const allTabs: Array<{ id: ReportTab; label: string; icon: React.ReactNode; allowed: boolean }> = [
-    { id: 'tax_trading', label: 'Tax-Wise Trading', icon: <FileSpreadsheet className="w-3.5 h-3.5" />, allowed: canViewProfit },
-    { id: 'pnl', label: 'P&L Statement', icon: <TrendingUp className="w-3.5 h-3.5" />, allowed: canViewProfit },
-    { id: 'gst', label: 'GSTR-1 / 3B / RCM', icon: <FileCheck2 className="w-3.5 h-3.5" />, allowed: canViewGST },
-    { id: 'gstr2b', label: 'GSTR-2A / 2B Match', icon: <CheckCircle2 className="w-3.5 h-3.5" />, allowed: canViewGST },
-    { id: 'tds', label: 'Auto TDS', icon: <Percent className="w-3.5 h-3.5" />, allowed: canViewGST },
-    { id: 'brs', label: 'Bank Reco (BRS)', icon: <Landmark className="w-3.5 h-3.5" />, allowed: canViewGST || canViewProfit },
-    { id: 'party_ledger', label: isWestern ? 'Account Ledger' : 'Party Khata', icon: <BookOpen className="w-3.5 h-3.5" />, allowed: true },
-    { id: 'daybook', label: 'Day Book', icon: <Building2 className="w-3.5 h-3.5" />, allowed: true },
-    { id: 'final_ac', label: 'Trial Bal & B/S', icon: <Scale className="w-3.5 h-3.5" />, allowed: canViewProfit },
+    { id: 'tax_trading', label: tr(lang, 'Tax-Wise Trading', 'कर-वार व्यापार खाता'), icon: <FileSpreadsheet className="w-3.5 h-3.5" />, allowed: canViewProfit },
+    { id: 'pnl', label: tr(lang, 'P&L Statement', 'लाभ-हानि विवरण'), icon: <TrendingUp className="w-3.5 h-3.5" />, allowed: canViewProfit },
+    { id: 'gst', label: tr(lang, 'GSTR-1 / 3B / RCM', 'जीएसटीआर-1 / 3बी / आरसीएम'), icon: <FileCheck2 className="w-3.5 h-3.5" />, allowed: canViewGST },
+    { id: 'gstr2b', label: tr(lang, 'GSTR-2A / 2B Match', 'जीएसटीआर-2ए/2बी मिलान'), icon: <CheckCircle2 className="w-3.5 h-3.5" />, allowed: canViewGST },
+    { id: 'tds', label: tr(lang, 'Auto TDS', 'स्वतः टीडीएस'), icon: <Percent className="w-3.5 h-3.5" />, allowed: canViewGST },
+    { id: 'brs', label: tr(lang, 'Bank Reco (BRS)', 'बैंक मिलान'), icon: <Landmark className="w-3.5 h-3.5" />, allowed: canViewGST || canViewProfit },
+    {
+      id: 'party_ledger',
+      label: isWestern ? tr(lang, 'Account Ledger', 'खाता बही') : tr(lang, 'Party Khata', 'पार्टी खाता'),
+      icon: <BookOpen className="w-3.5 h-3.5" />,
+      allowed: true,
+    },
+    { id: 'daybook', label: tr(lang, 'Day Book', 'रोजनामचा'), icon: <Building2 className="w-3.5 h-3.5" />, allowed: true },
+    { id: 'final_ac', label: tr(lang, 'Trial Bal & B/S', 'तलपट व आर्थिक चिट्ठा'), icon: <Scale className="w-3.5 h-3.5" />, allowed: canViewProfit },
   ];
-  const tabs = allTabs.filter((t) => t.allowed);
-  const effectiveTab: ReportTab = tabs.some((t) => t.id === activeTab)
+  const tabs = allTabs.filter((tabItem) => tabItem.allowed);
+  const effectiveTab: ReportTab = tabs.some((tabItem) => tabItem.id === activeTab)
     ? activeTab
     : (tabs[0]?.id ?? 'daybook');
 
@@ -491,11 +596,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               className="h-[30px] px-2.5 rounded bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5"
             >
               <Printer className="w-3.5 h-3.5" />
-              Print Traditional Bahi
+              {tr(lang, 'Print Traditional Bahi', 'पारंपरिक बही प्रिंट करें')}
             </button>
           )}
           <span className="px-2 py-0.5 rounded bg-slate-100 border border-[#CBD5E1] font-mono text-[11px] text-slate-700">
-            Mode: {isWestern ? 'Western (Dr / Cr)' : 'Mahajani (Jama / Naam)'}
+            {tr(lang, 'Mode:', 'शैली:')}{' '}
+            {isWestern
+              ? tr(lang, 'Western (Dr / Cr)', 'पश्चिमी (डेबिट / क्रेडिट)')
+              : tr(lang, 'Mahajani (Jama / Naam)', 'महाजनी (जमा / नाम)')}
           </span>
           {statusMsg && (
             <span className="px-2.5 py-0.5 rounded bg-[#ECFDF5] border border-emerald-300 text-[#047857] font-medium">
@@ -514,32 +622,42 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <div className="px-3 py-2 bg-slate-50 border-b border-[#CBD5E1] flex items-center justify-between">
                 <div>
                   <h2 className="text-sm font-bold text-slate-900">
-                    Tax-Wise Trading Account (0% · 5% · 12% · 18% · 28%)
+                    {tr(
+                      lang,
+                      'Tax-Wise Trading Account (0% · 5% · 12% · 18% · 28%)',
+                      'कर-वार व्यापार खाता (0% · 5% · 12% · 18% · 28%)'
+                    )}
                   </h2>
                   <p className="text-[11px] text-slate-500">
-                    Zero-Subledger architecture — automatically classified from item GST slabs without manual tax sub-ledgers.
+                    {tr(
+                      lang,
+                      'Zero-Subledger architecture — automatically classified from item GST slabs without manual tax sub-ledgers.',
+                      'आइटम की जीएसटी दरों के आधार पर स्वतः वर्गीकृत व्यापार खाता — अलग से टैक्स उप-खाता बनाने की आवश्यकता नहीं।'
+                    )}
                   </p>
                 </div>
                 <span className="text-xs font-mono font-semibold text-slate-700 bg-white border border-[#CBD5E1] px-2 py-1 rounded">
-                  {settings.financialYear}
+                  {formatFinancialYear(lang, settings.financialYear)}
                 </span>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-xs border-collapse">
                   <thead>
                     <tr className="bg-slate-100 text-slate-700 border-b border-[#CBD5E1] h-[34px]">
-                      <th className="text-left px-3 font-semibold border-r border-[#CBD5E1]">GST Slab</th>
-                      <th className="text-right px-3 font-semibold border-r border-[#CBD5E1]">Purchase Taxable</th>
-                      <th className="text-right px-3 font-semibold border-r border-[#CBD5E1]">Input GST (ITC)</th>
-                      <th className="text-right px-3 font-semibold border-r border-[#CBD5E1]">Sales Taxable</th>
-                      <th className="text-right px-3 font-semibold border-r border-[#CBD5E1]">Output GST</th>
-                      <th className="text-right px-3 font-semibold">Net GST Diff</th>
+                      <th className="text-left px-3 font-semibold border-r border-[#CBD5E1]">{tr(lang, 'GST Slab', 'जीएसटी स्लैब')}</th>
+                      <th className="text-right px-3 font-semibold border-r border-[#CBD5E1]">{tr(lang, 'Purchase Taxable', 'कर-योग्य खरीद')}</th>
+                      <th className="text-right px-3 font-semibold border-r border-[#CBD5E1]">{tr(lang, 'Input GST (ITC)', 'इनपुट जीएसटी (क्रेडिट)')}</th>
+                      <th className="text-right px-3 font-semibold border-r border-[#CBD5E1]">{tr(lang, 'Sales Taxable', 'कर-योग्य बिक्री')}</th>
+                      <th className="text-right px-3 font-semibold border-r border-[#CBD5E1]">{tr(lang, 'Output GST', 'आउटपुट जीएसटी')}</th>
+                      <th className="text-right px-3 font-semibold">{tr(lang, 'Net GST Diff', 'शुद्ध जीएसटी अंतर')}</th>
                     </tr>
                   </thead>
                   <tbody>
                     {taxWiseRows.map((row) => (
                       <tr key={row.gstRate} className="h-[36px] border-b border-[#CBD5E1] hover:bg-slate-50">
-                        <td className="px-3 font-semibold text-slate-900 border-r border-[#CBD5E1]">{row.label}</td>
+                        <td className="px-3 font-semibold text-slate-900 border-r border-[#CBD5E1]">
+                          {translateSlabLabel(row.gstRate, row.label)}
+                        </td>
                         <td className="px-3 text-right font-mono tabular-nums text-[#B91C1C] border-r border-[#CBD5E1]">
                           {formatINR(row.purchaseTaxable)}
                         </td>
@@ -562,7 +680,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       </tr>
                     ))}
                     <tr className="h-[38px] bg-slate-100 font-bold">
-                      <td className="px-3 border-r border-[#CBD5E1]">TOTAL ALL SLABS</td>
+                      <td className="px-3 border-r border-[#CBD5E1]">{tr(lang, 'TOTAL ALL SLABS', 'सभी स्लैब का कुल योग')}</td>
                       <td className="px-3 text-right font-mono tabular-nums text-[#B91C1C] border-r border-[#CBD5E1]">
                         {formatINR(taxWiseRows.reduce((s, r) => s + r.purchaseTaxable, 0))}
                       </td>
@@ -588,16 +706,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             <div className="bg-white border border-[#CBD5E1] rounded overflow-hidden">
               <div className="px-3 py-2 bg-slate-50 border-b border-[#CBD5E1]">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-                  Broad Account Head Trading Summary (Item Category Grouping)
+                  {tr(lang, 'Broad Account Head Trading Summary (Item Category Grouping)', 'खाता शीर्ष-वार व्यापार सारांश (आइटम श्रेणी अनुसार)')}
                 </h3>
               </div>
               <table className="w-full text-xs border-collapse">
                 <thead>
                   <tr className="bg-slate-100 text-slate-700 border-b border-[#CBD5E1] h-[34px]">
-                    <th className="text-left px-3 font-semibold border-r border-[#CBD5E1]">Account Head</th>
-                    <th className="text-right px-3 font-semibold border-r border-[#CBD5E1]">Purchase Value</th>
-                    <th className="text-right px-3 font-semibold border-r border-[#CBD5E1]">Sales Value</th>
-                    <th className="text-right px-3 font-semibold">Trading Margin</th>
+                    <th className="text-left px-3 font-semibold border-r border-[#CBD5E1]">{tr(lang, 'Account Head', 'खाता शीर्ष')}</th>
+                    <th className="text-right px-3 font-semibold border-r border-[#CBD5E1]">{tr(lang, 'Purchase Value', 'खरीद मूल्य')}</th>
+                    <th className="text-right px-3 font-semibold border-r border-[#CBD5E1]">{tr(lang, 'Sales Value', 'बिक्री मूल्य')}</th>
+                    <th className="text-right px-3 font-semibold">{tr(lang, 'Trading Margin', 'व्यापारिक मार्जिन')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -618,7 +736,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   {accountHeadSummary.length === 0 && (
                     <tr className="h-[36px]">
                       <td colSpan={4} className="px-3 text-center text-slate-500">
-                        No sales or purchase vouchers recorded yet.
+                        {tr(lang, 'No sales or purchase vouchers recorded yet.', 'अभी तक कोई बिक्री या खरीद बिल दर्ज नहीं हुआ है।')}
                       </td>
                     </tr>
                   )}
@@ -633,19 +751,25 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           <div className="space-y-3">
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
               <div className="bg-white border border-[#CBD5E1] rounded p-2.5">
-                <div className="text-[11px] uppercase font-semibold text-slate-500">Total Sales (Taxable)</div>
+                <div className="text-[11px] uppercase font-semibold text-slate-500">
+                  {tr(lang, 'Total Sales (Taxable)', 'कुल बिक्री (कर-योग्य)')}
+                </div>
                 <div className="text-lg font-mono tabular-nums font-bold text-[#047857] mt-0.5">
                   {formatINR(pnl.totalSales)}
                 </div>
               </div>
               <div className="bg-white border border-[#CBD5E1] rounded p-2.5">
-                <div className="text-[11px] uppercase font-semibold text-slate-500">Total Purchases</div>
+                <div className="text-[11px] uppercase font-semibold text-slate-500">
+                  {tr(lang, 'Total Purchases', 'कुल खरीद')}
+                </div>
                 <div className="text-lg font-mono tabular-nums font-bold text-[#B91C1C] mt-0.5">
                   {formatINR(pnl.totalPurchases)}
                 </div>
               </div>
               <div className="bg-white border border-[#CBD5E1] rounded p-2.5">
-                <div className="text-[11px] uppercase font-semibold text-slate-500">Closing Stock (FIFO)</div>
+                <div className="text-[11px] uppercase font-semibold text-slate-500">
+                  {tr(lang, 'Closing Stock (FIFO)', 'अंतिम स्टॉक (क्रमबद्ध)')}
+                </div>
                 <div className="text-lg font-mono tabular-nums font-bold text-slate-900 mt-0.5">
                   {formatINR(pnl.closingStockValue)}
                 </div>
@@ -657,7 +781,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     : 'bg-[#FEF2F2] border-red-300 text-[#B91C1C]'
                 }`}
               >
-                <div className="text-[11px] uppercase font-semibold">Net Profit / Loss</div>
+                <div className="text-[11px] uppercase font-semibold">
+                  {tr(lang, 'Net Profit / Loss', 'शुद्ध लाभ / हानि')}
+                </div>
                 <div className="text-lg font-mono tabular-nums font-bold mt-0.5">
                   {formatINR(pnl.netProfit)}
                 </div>
@@ -676,7 +802,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         : 'bg-white text-slate-700 border-[#CBD5E1]'
                     }`}
                   >
-                    {m === 'summary' ? 'P&L Summary' : m === 'day' ? 'Day-Wise' : m === 'item' ? 'Item-Wise' : 'Party-Wise'}
+                    {m === 'summary'
+                      ? tr(lang, 'P&L Summary', 'लाभ-हानि सारांश')
+                      : m === 'day'
+                      ? tr(lang, 'Day-Wise', 'तिथि-वार')
+                      : m === 'item'
+                      ? tr(lang, 'Item-Wise', 'आइटम-वार')
+                      : tr(lang, 'Party-Wise', 'पार्टी-वार')}
                   </button>
                 ))}
               </div>
@@ -685,20 +817,21 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-[#CBD5E1]">
                   <div>
                     <div className="px-3 py-1.5 bg-[#FEF2F2] text-[#B91C1C] font-bold text-xs border-b border-[#CBD5E1]">
-                      EXPENSES & PURCHASES ({isWestern ? 'Debit' : 'Naam'})
+                      {tr(lang, 'EXPENSES & PURCHASES', 'खर्च व खरीद')} (
+                      {isWestern ? tr(lang, 'Debit', 'डेबिट') : tr(lang, 'Naam', 'नाम')})
                     </div>
                     <table className="w-full text-xs">
                       <tbody>
                         <tr className="h-[36px] border-b border-[#CBD5E1]">
-                          <td className="px-3">Total Purchases</td>
+                          <td className="px-3">{tr(lang, 'Total Purchases', 'कुल खरीद')}</td>
                           <td className="px-3 text-right font-mono tabular-nums">{formatINR(pnl.totalPurchases)}</td>
                         </tr>
                         <tr className="h-[36px] border-b border-[#CBD5E1]">
-                          <td className="px-3">Indirect Expenses, Discounts & Interest Paid</td>
+                          <td className="px-3">{tr(lang, 'Indirect Expenses, Discounts & Interest Paid', 'अप्रत्यक्ष खर्च, छूट व दिया गया ब्याज')}</td>
                           <td className="px-3 text-right font-mono tabular-nums">{formatINR(pnl.indirectExpenses)}</td>
                         </tr>
                         <tr className="h-[36px] font-bold bg-[#ECFDF5] text-[#047857]">
-                          <td className="px-3">Estimated Net Profit</td>
+                          <td className="px-3">{tr(lang, 'Estimated Net Profit', 'अनुमानित शुद्ध लाभ')}</td>
                           <td className="px-3 text-right font-mono tabular-nums">{formatINR(pnl.netProfit)}</td>
                         </tr>
                       </tbody>
@@ -706,20 +839,21 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   </div>
                   <div>
                     <div className="px-3 py-1.5 bg-[#ECFDF5] text-[#047857] font-bold text-xs border-b border-[#CBD5E1]">
-                      INCOME & SALES ({isWestern ? 'Credit' : 'Jama'})
+                      {tr(lang, 'INCOME & SALES', 'आय व बिक्री')} (
+                      {isWestern ? tr(lang, 'Credit', 'क्रेडिट') : tr(lang, 'Jama', 'जमा')})
                     </div>
                     <table className="w-full text-xs">
                       <tbody>
                         <tr className="h-[36px] border-b border-[#CBD5E1]">
-                          <td className="px-3">Total Sales (Net Taxable)</td>
+                          <td className="px-3">{tr(lang, 'Total Sales (Net Taxable)', 'कुल बिक्री (शुद्ध कर-योग्य)')}</td>
                           <td className="px-3 text-right font-mono tabular-nums">{formatINR(pnl.totalSales)}</td>
                         </tr>
                         <tr className="h-[36px] border-b border-[#CBD5E1]">
-                          <td className="px-3">Other Income (Discounts, Freight, Interest)</td>
+                          <td className="px-3">{tr(lang, 'Other Income (Discounts, Freight, Interest)', 'अन्य आय (छूट, भाड़ा, ब्याज)')}</td>
                           <td className="px-3 text-right font-mono tabular-nums">{formatINR(pnl.otherIncome)}</td>
                         </tr>
                         <tr className="h-[36px] border-b border-[#CBD5E1] font-semibold">
-                          <td className="px-3">Gross Trading Profit (FIFO Cost Basis)</td>
+                          <td className="px-3">{tr(lang, 'Gross Trading Profit (FIFO Cost Basis)', 'सकल व्यापारिक लाभ (क्रमबद्ध लागत आधार)')}</td>
                           <td className="px-3 text-right font-mono tabular-nums">{formatINR(pnl.grossProfit)}</td>
                         </tr>
                       </tbody>
@@ -732,10 +866,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="bg-slate-100 border-b border-[#CBD5E1] h-[34px]">
-                      <th className="text-left px-3 border-r border-[#CBD5E1]">Date</th>
-                      <th className="text-right px-3 border-r border-[#CBD5E1]">Taxable Sales</th>
-                      <th className="text-right px-3 border-r border-[#CBD5E1]">Est. Cost</th>
-                      <th className="text-right px-3">Est. Profit</th>
+                      <th className="text-left px-3 border-r border-[#CBD5E1]">{tr(lang, 'Date', 'तिथि')}</th>
+                      <th className="text-right px-3 border-r border-[#CBD5E1]">{tr(lang, 'Taxable Sales', 'कर-योग्य बिक्री')}</th>
+                      <th className="text-right px-3 border-r border-[#CBD5E1]">{tr(lang, 'Est. Cost', 'अनुमानित लागत')}</th>
+                      <th className="text-right px-3">{tr(lang, 'Est. Profit', 'अनुमानित लाभ')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -755,10 +889,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="bg-slate-100 border-b border-[#CBD5E1] h-[34px]">
-                      <th className="text-left px-3 border-r border-[#CBD5E1]">Item Name</th>
-                      <th className="text-right px-3 border-r border-[#CBD5E1]">Base Qty Sold</th>
-                      <th className="text-right px-3 border-r border-[#CBD5E1]">Sales Value</th>
-                      <th className="text-right px-3">Est. Margin</th>
+                      <th className="text-left px-3 border-r border-[#CBD5E1]">{tr(lang, 'Item Name', 'आइटम का नाम')}</th>
+                      <th className="text-right px-3 border-r border-[#CBD5E1]">{tr(lang, 'Base Qty Sold', 'बिकी मात्रा')}</th>
+                      <th className="text-right px-3 border-r border-[#CBD5E1]">{tr(lang, 'Sales Value', 'बिक्री मूल्य')}</th>
+                      <th className="text-right px-3">{tr(lang, 'Est. Margin', 'अनुमानित मार्जिन')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -778,9 +912,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="bg-slate-100 border-b border-[#CBD5E1] h-[34px]">
-                      <th className="text-left px-3 border-r border-[#CBD5E1]">Party Name</th>
-                      <th className="text-right px-3 border-r border-[#CBD5E1]">Total Sales</th>
-                      <th className="text-right px-3">Est. Margin</th>
+                      <th className="text-left px-3 border-r border-[#CBD5E1]">{tr(lang, 'Party Name', 'पार्टी का नाम')}</th>
+                      <th className="text-right px-3 border-r border-[#CBD5E1]">{tr(lang, 'Total Sales', 'कुल बिक्री')}</th>
+                      <th className="text-right px-3">{tr(lang, 'Est. Margin', 'अनुमानित मार्जिन')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -803,9 +937,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           <div className="space-y-3">
             <div className="bg-white border border-[#CBD5E1] rounded p-3 flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-bold text-slate-900">GSTR-1, GSTR-3B & Reverse Charge (RCM)</h2>
+                <h2 className="text-sm font-bold text-slate-900">
+                  {tr(lang, 'GSTR-1, GSTR-3B & Reverse Charge (RCM)', 'जीएसटीआर-1, जीएसटीआर-3बी व रिवर्स चार्ज (आरसीएम)')}
+                </h2>
                 <p className="text-[11px] text-slate-500">
-                  Pre-built GST & RCM masters with one-click monthly tax payable settlement posting.
+                  {tr(
+                    lang,
+                    'Pre-built GST & RCM masters with one-click monthly tax payable settlement posting.',
+                    'पूर्व-निर्मित जीएसटी व आरसीएम खाते और एक क्लिक में मासिक कर चालान प्रविष्टि।'
+                  )}
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -814,51 +954,59 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   className="h-[34px] px-3 rounded bg-[#047857] text-white text-xs font-semibold hover:bg-emerald-800 flex items-center gap-1.5"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>One-Click Monthly GST & RCM Auto-Post</span>
+                  <span>{tr(lang, 'One-Click Monthly GST & RCM Auto-Post', 'मासिक जीएसटी व आरसीएम स्वतः दर्ज करें')}</span>
                 </button>
                 <button
                   onClick={exportGstJson}
                   className="h-[34px] px-3 rounded bg-[#0F172A] text-white text-xs font-semibold hover:bg-slate-800 flex items-center gap-1.5"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>Export GSTR-1 JSON</span>
+                  <span>{tr(lang, 'Export GSTR-1 JSON', 'जीएसटीआर-1 फ़ाइल डाउनलोड')}</span>
                 </button>
               </div>
             </div>
 
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
               <div className="bg-white border border-[#CBD5E1] rounded p-2.5">
-                <div className="text-[11px] uppercase font-semibold text-slate-500">Output GST (Sales)</div>
+                <div className="text-[11px] uppercase font-semibold text-slate-500">
+                  {tr(lang, 'Output GST (Sales)', 'आउटपुट जीएसटी (बिक्री)')}
+                </div>
                 <div className="text-base font-mono tabular-nums font-bold text-[#B91C1C]">
                   {formatINR(gst.gstr3b.outwardCgst + gst.gstr3b.outwardSgst + gst.gstr3b.outwardIgst + gst.gstr3b.outwardCess)}
                 </div>
                 <div className="text-[11px] font-mono text-slate-500">
-                  C:{formatINR(gst.gstr3b.outwardCgst)} · S:{formatINR(gst.gstr3b.outwardSgst)} · I:{formatINR(gst.gstr3b.outwardIgst)}
+                  {tr(lang, 'C:', 'कें:')}{formatINR(gst.gstr3b.outwardCgst)} · {tr(lang, 'S:', 'रा:')}{formatINR(gst.gstr3b.outwardSgst)} · {tr(lang, 'I:', 'अं:')}{formatINR(gst.gstr3b.outwardIgst)}
                 </div>
               </div>
               <div className="bg-white border border-[#CBD5E1] rounded p-2.5">
-                <div className="text-[11px] uppercase font-semibold text-slate-500">Input Tax Credit (ITC)</div>
+                <div className="text-[11px] uppercase font-semibold text-slate-500">
+                  {tr(lang, 'Input Tax Credit (ITC)', 'इनपुट टैक्स क्रेडिट')}
+                </div>
                 <div className="text-base font-mono tabular-nums font-bold text-[#047857]">
                   {formatINR(gst.gstr3b.inputCgst + gst.gstr3b.inputSgst + gst.gstr3b.inputIgst)}
                 </div>
                 <div className="text-[11px] font-mono text-slate-500">
-                  Taxable Pur: {formatINR(gst.gstr3b.inputTaxable)}
+                  {tr(lang, 'Taxable Pur:', 'कर-योग्य खरीद:')} {formatINR(gst.gstr3b.inputTaxable)}
                 </div>
               </div>
               <div className="bg-white border border-[#CBD5E1] rounded p-2.5">
-                <div className="text-[11px] uppercase font-semibold text-slate-500">RCM Tax Liability</div>
+                <div className="text-[11px] uppercase font-semibold text-slate-500">
+                  {tr(lang, 'RCM Tax Liability', 'आरसीएम कर देनदारी')}
+                </div>
                 <div className="text-base font-mono tabular-nums font-bold text-amber-700">
                   {formatINR(rcmTotalTax)}
                 </div>
-                <div className="text-[11px] text-slate-500">Reverse Charge Purchases</div>
+                <div className="text-[11px] text-slate-500">{tr(lang, 'Reverse Charge Purchases', 'रिवर्स चार्ज खरीद')}</div>
               </div>
               <div className="bg-white border border-[#CBD5E1] rounded p-2.5">
-                <div className="text-[11px] uppercase font-semibold text-slate-500">Net GST Cash Payable</div>
+                <div className="text-[11px] uppercase font-semibold text-slate-500">
+                  {tr(lang, 'Net GST Cash Payable', 'शुद्ध देय जीएसटी नकद')}
+                </div>
                 <div className="text-base font-mono tabular-nums font-bold text-slate-900">
                   {formatINR(Math.max(0, gst.gstr3b.netTaxPayable) + rcmTotalTax)}
                 </div>
                 <div className="text-[11px] text-slate-500">
-                  B2B: {gst.gstr1B2B.length} · B2C: {gst.gstr1B2C.length} bills
+                  {tr(lang, 'B2B:', 'व्यापारी:')} {gst.gstr1B2B.length} · {tr(lang, 'B2C:', 'ग्राहक:')} {gst.gstr1B2C.length} {tr(lang, 'bills', 'बिल')}
                 </div>
               </div>
             </div>
@@ -866,18 +1014,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             {/* HSN Summary Table */}
             <div className="bg-white border border-[#CBD5E1] rounded overflow-hidden">
               <div className="px-3 py-2 bg-slate-50 border-b border-[#CBD5E1] text-xs font-bold uppercase text-slate-700">
-                HSN / SAC Outward Summary (GSTR-1 Table 12)
+                {tr(lang, 'HSN / SAC Outward Summary (GSTR-1 Table 12)', 'एचएसएन / एसएसी बिक्री सारांश (जीएसटीआर-1 तालिका 12)')}
               </div>
               <table className="w-full text-xs">
                 <thead>
                   <tr className="bg-slate-100 border-b border-[#CBD5E1] h-[34px]">
-                    <th className="text-left px-3 border-r border-[#CBD5E1]">HSN Code</th>
-                    <th className="text-left px-3 border-r border-[#CBD5E1]">Description</th>
-                    <th className="text-right px-3 border-r border-[#CBD5E1]">Qty</th>
-                    <th className="text-right px-3 border-r border-[#CBD5E1]">Taxable Value</th>
-                    <th className="text-right px-3 border-r border-[#CBD5E1]">CGST</th>
-                    <th className="text-right px-3 border-r border-[#CBD5E1]">SGST</th>
-                    <th className="text-right px-3">IGST</th>
+                    <th className="text-left px-3 border-r border-[#CBD5E1]">{tr(lang, 'HSN Code', 'एचएसएन कोड')}</th>
+                    <th className="text-left px-3 border-r border-[#CBD5E1]">{tr(lang, 'Description', 'विवरण')}</th>
+                    <th className="text-right px-3 border-r border-[#CBD5E1]">{tr(lang, 'Qty', 'मात्रा')}</th>
+                    <th className="text-right px-3 border-r border-[#CBD5E1]">{tr(lang, 'Taxable Value', 'कर-योग्य मूल्य')}</th>
+                    <th className="text-right px-3 border-r border-[#CBD5E1]">{tr(lang, 'CGST', 'सीजीएसटी')}</th>
+                    <th className="text-right px-3 border-r border-[#CBD5E1]">{tr(lang, 'SGST', 'एसजीएसटी')}</th>
+                    <th className="text-right px-3">{tr(lang, 'IGST', 'आईजीएसटी')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -904,7 +1052,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             <div className="bg-white border border-[#CBD5E1] rounded p-3 flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2">
                 <div className="text-xs font-bold uppercase text-slate-700">
-                  Upload or Paste GSTR-2A / 2B (CSV / JSON)
+                  {tr(lang, 'Upload or Paste GSTR-2A / 2B', 'जीएसटीआर-2ए/2बी अपलोड या पेस्ट करें')}
                 </div>
                 <button
                   type="button"
@@ -912,7 +1060,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   className="h-[28px] px-2.5 rounded bg-[#0F172A] hover:bg-slate-800 text-white text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                 >
                   <Upload className="w-3 h-3 shrink-0" />
-                  <span>Upload CSV/JSON</span>
+                  <span>{tr(lang, 'Upload File', 'फ़ाइल अपलोड करें')}</span>
                 </button>
                 <input
                   ref={gstr2bFileRef}
@@ -924,14 +1072,18 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </div>
               {gstr2bFileName && (
                 <div className="text-[11px] font-mono text-[#047857] bg-[#ECFDF5] border border-emerald-200 rounded px-2 py-1">
-                  Loaded: {gstr2bFileName}
+                  {tr(lang, 'Loaded:', 'लोड हुई फ़ाइल:')} {gstr2bFileName}
                 </div>
               )}
               <textarea
                 value={gstr2bJson}
                 onChange={(e) => setGstr2bJson(e.target.value)}
                 rows={12}
-                placeholder={'Upload GSTR-2B CSV/JSON or paste JSON array or CSV rows:\nGSTIN,Supplier,Invoice No,Date,Taxable Value,IGST,CGST,SGST\n08AABCU9603R1ZM,Shree Mills,PUR-101,2026-04-05,10000,0,250,250'}
+                placeholder={tr(
+                  lang,
+                  'Upload GSTR-2B CSV/JSON or paste rows:\nGSTIN,Supplier,Invoice No,Date,Taxable Value,IGST,CGST,SGST',
+                  'जीएसटीआर-2बी फ़ाइल अपलोड करें या पंक्तियाँ पेस्ट करें:\nजीएसटी नंबर, सप्लायर, बिल संख्या, तिथि, कर-योग्य मूल्य, आईजीएसटी, सीजीएसटी, एसजीएसटी'
+                )}
                 className="w-full font-mono text-[11px] p-2 border border-[#CBD5E1] rounded bg-slate-50"
               />
               {gstr2bJson && (
@@ -943,25 +1095,25 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   }}
                   className="h-[32px] px-3 rounded border border-[#CBD5E1] text-xs font-semibold bg-slate-50 hover:bg-slate-100"
                 >
-                  Clear Data
+                  {tr(lang, 'Clear Data', 'डेटा साफ़ करें')}
                 </button>
               )}
             </div>
             <div className="lg:col-span-2 bg-white border border-[#CBD5E1] rounded overflow-hidden">
               <div className="px-3 py-2 bg-slate-50 border-b border-[#CBD5E1] flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-bold uppercase text-slate-700">
-                  Purchase Register vs GSTR-2B Match Status
+                  {tr(lang, 'Purchase Register vs GSTR-2B Match Status', 'खरीद रजिस्टर बनाम जीएसटीआर-2बी मिलान स्थिति')}
                 </span>
                 {gstr2bResults.length > 0 && (
                   <div className="flex items-center gap-1.5 text-[11px] font-mono">
                     <span className="px-1.5 py-0.5 rounded bg-[#ECFDF5] text-[#047857] font-bold">
-                      Matched: {gstr2bResults.filter((r) => r.status === 'matched').length}
+                      {tr(lang, 'Matched:', 'मिलान:')} {gstr2bResults.filter((r) => r.status === 'matched').length}
                     </span>
                     <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 font-bold">
-                      Mismatch: {gstr2bResults.filter((r) => r.status === 'amount_mismatch').length}
+                      {tr(lang, 'Mismatch:', 'अंतर:')} {gstr2bResults.filter((r) => r.status === 'amount_mismatch').length}
                     </span>
                     <span className="px-1.5 py-0.5 rounded bg-[#FEF2F2] text-[#B91C1C] font-bold">
-                      Missing: {gstr2bResults.filter((r) => r.status === 'missing_in_books').length}
+                      {tr(lang, 'Missing:', 'अनुपस्थित:')} {gstr2bResults.filter((r) => r.status === 'missing_in_books').length}
                     </span>
                   </div>
                 )}
@@ -969,11 +1121,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <table className="w-full text-xs">
                 <thead>
                   <tr className="bg-slate-100 border-b border-[#CBD5E1] h-[34px]">
-                    <th className="text-left px-3 border-r border-[#CBD5E1]">Supplier / GSTIN</th>
-                    <th className="text-left px-3 border-r border-[#CBD5E1]">Bill #</th>
-                    <th className="text-right px-3 border-r border-[#CBD5E1]">2B Taxable</th>
-                    <th className="text-right px-3 border-r border-[#CBD5E1]">Book Taxable</th>
-                    <th className="text-left px-3">Status</th>
+                    <th className="text-left px-3 border-r border-[#CBD5E1]">{tr(lang, 'Supplier / GSTIN', 'सप्लायर / जीएसटी नंबर')}</th>
+                    <th className="text-left px-3 border-r border-[#CBD5E1]">{tr(lang, 'Bill #', 'बिल क्र.')}</th>
+                    <th className="text-right px-3 border-r border-[#CBD5E1]">{tr(lang, '2B Taxable', '2बी कर-योग्य')}</th>
+                    <th className="text-right px-3 border-r border-[#CBD5E1]">{tr(lang, 'Book Taxable', 'बही कर-योग्य')}</th>
+                    <th className="text-left px-3">{tr(lang, 'Status', 'स्थिति')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1001,10 +1153,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                           }`}
                         >
                           {m.status === 'matched'
-                            ? 'Matched'
+                            ? tr(lang, 'Matched', 'मिलान हुआ')
                             : m.status === 'amount_mismatch'
-                              ? `Diff ${formatINR(m.difference ?? 0)}`
-                              : 'Missing in Books'}
+                              ? `${tr(lang, 'Diff', 'अंतर')} ${formatINR(m.difference ?? 0)}`
+                              : tr(lang, 'Missing in Books', 'बही में नहीं है')}
                         </span>
                       </td>
                     </tr>
@@ -1012,7 +1164,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   {gstr2bResults.length === 0 && (
                     <tr className="h-[44px]">
                       <td colSpan={5} className="px-3 text-center text-slate-500">
-                        Upload a GST Portal GSTR-2B CSV/JSON file or paste rows on the left to match against your Purchase Register.
+                        {tr(
+                          lang,
+                          'Upload a GST Portal GSTR-2B file or paste rows on the left to match against your Purchase Register.',
+                          'अपने खरीद रजिस्टर से मिलान करने के लिए बाईं ओर जीएसटी पोर्टल की जीएसटीआर-2बी फ़ाइल अपलोड या पेस्ट करें।'
+                        )}
                       </td>
                     </tr>
                   )}
@@ -1028,10 +1184,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
               {/* New TDS Entry */}
               <form onSubmit={handleSaveTds} className="bg-white border border-[#CBD5E1] rounded p-3 space-y-2">
-                <div className="text-xs font-bold uppercase text-slate-800">Record Auto TDS Deduction</div>
+                <div className="text-xs font-bold uppercase text-slate-800">
+                  {tr(lang, 'Record Auto TDS Deduction', 'स्वतः टीडीएस कटौती दर्ज करें')}
+                </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Party / Deductee</label>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                      {tr(lang, 'Party / Deductee', 'पार्टी / प्राप्तकर्ता')}
+                    </label>
                     <select
                       value={tdsPartyId}
                       onChange={(e) => setTdsPartyId(e.target.value)}
@@ -1041,13 +1201,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         .filter((p) => !p.is_deleted)
                         .map((p) => (
                           <option key={p.id} value={p.id}>
-                            {p.name}
+                            {lang === 'hi' ? p.nameHi : p.name}
                           </option>
                         ))}
                     </select>
                   </div>
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Section</label>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                      {tr(lang, 'Section', 'धारा')}
+                    </label>
                     <select
                       value={tdsSection}
                       onChange={(e) => setTdsSection(e.target.value as TdsEntry['section'])}
@@ -1055,13 +1217,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     >
                       {(Object.keys(TDS_SECTIONS) as Array<TdsEntry['section']>).map((sec) => (
                         <option key={sec} value={sec}>
-                          {TDS_SECTIONS[sec].label} ({TDS_SECTIONS[sec].defaultRate}%)
+                          {lang === 'hi' ? TDS_SECTION_HI[sec] : TDS_SECTIONS[sec].label} ({TDS_SECTIONS[sec].defaultRate}%)
                         </option>
                       ))}
                     </select>
                   </div>
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Gross Amount (₹)</label>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                      {tr(lang, 'Gross Amount (₹)', 'कुल राशि (₹)')}
+                    </label>
                     <input
                       type="number"
                       value={tdsGross}
@@ -1071,7 +1235,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   </div>
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
-                      Rate % (Blank = Default {TDS_SECTIONS[tdsSection].defaultRate}%)
+                      {tr(
+                        lang,
+                        `Rate % (Blank = Default ${TDS_SECTIONS[tdsSection].defaultRate}%)`,
+                        `दर % (खाली = सामान्य ${TDS_SECTIONS[tdsSection].defaultRate}%)`
+                      )}
                     </label>
                     <input
                       type="number"
@@ -1085,8 +1253,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 </div>
                 <div className="flex items-center justify-between bg-slate-50 border border-[#CBD5E1] rounded px-2.5 py-1.5 text-xs">
                   <span>
-                    TDS @ <strong className="font-mono">{tdsPreview.tdsRate}%</strong>:{' '}
-                    <strong className="font-mono text-[#B91C1C]">{formatINR(tdsPreview.tdsAmount)}</strong> · Net Payable:{' '}
+                    {tr(lang, 'TDS @', 'टीडीएस @')} <strong className="font-mono">{tdsPreview.tdsRate}%</strong>:{' '}
+                    <strong className="font-mono text-[#B91C1C]">{formatINR(tdsPreview.tdsAmount)}</strong> ·{' '}
+                    {tr(lang, 'Net Payable:', 'शुद्ध देय:')}{' '}
                     <strong className="font-mono text-[#047857]">{formatINR(tdsPreview.netPayable)}</strong>
                   </span>
                   <button
@@ -1094,7 +1263,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     className="h-[30px] px-3 rounded bg-[#0F172A] text-white text-xs font-semibold flex items-center gap-1"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>Post TDS</span>
+                    <span>{tr(lang, 'Post TDS', 'टीडीएस दर्ज करें')}</span>
                   </button>
                 </div>
               </form>
@@ -1103,15 +1272,19 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <div className="bg-white border border-[#CBD5E1] rounded p-3 flex flex-col justify-between gap-2">
                 <div>
                   <div className="text-xs font-bold uppercase text-slate-800">
-                    TDS Rate Revision — Auto-Delete Old & Re-Post
+                    {tr(lang, 'TDS Rate Revision — Auto-Delete Old & Re-Post', 'टीडीएस दर संशोधन — पुरानी हटाएँ व पुनः दर्ज करें')}
                   </div>
                   <p className="text-[11px] text-slate-500 mt-0.5">
-                    If a TDS section rate is amended mid-year or PAN was updated, recalculate all entries under that section and auto-repost cleanly.
+                    {tr(
+                      lang,
+                      'If a TDS section rate is amended mid-year or PAN was updated, recalculate all entries under that section and auto-repost cleanly.',
+                      'यदि वर्ष के बीच किसी टीडीएस धारा की दर बदले या पैन अपडेट हो, तो सभी प्रविष्टियों की पुनः गणना कर स्वतः दर्ज करें।'
+                    )}
                   </p>
                 </div>
                 <div className="grid grid-cols-3 gap-2 items-end">
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Section</label>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">{tr(lang, 'Section', 'धारा')}</label>
                     <select
                       value={recalcSection}
                       onChange={(e) => setRecalcSection(e.target.value as TdsEntry['section'])}
@@ -1125,7 +1298,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Revised Rate %</label>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">{tr(lang, 'Revised Rate %', 'संशोधित दर %')}</label>
                     <input
                       type="number"
                       step="0.1"
@@ -1140,7 +1313,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     className="h-[34px] px-3 rounded bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold flex items-center justify-center gap-1"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Recalculate & Re-Post</span>
+                    <span>{tr(lang, 'Recalculate & Re-Post', 'पुनः गणना व दर्ज')}</span>
                   </button>
                 </div>
               </div>
@@ -1150,33 +1323,40 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               <table className="w-full text-xs">
                 <thead>
                   <tr className="bg-slate-100 border-b border-[#CBD5E1] h-[34px]">
-                    <th className="text-left px-3 border-r border-[#CBD5E1]">Date</th>
-                    <th className="text-left px-3 border-r border-[#CBD5E1]">Party</th>
-                    <th className="text-left px-3 border-r border-[#CBD5E1]">Section</th>
-                    <th className="text-right px-3 border-r border-[#CBD5E1]">Gross Amt</th>
-                    <th className="text-right px-3 border-r border-[#CBD5E1]">Rate %</th>
-                    <th className="text-right px-3 border-r border-[#CBD5E1]">TDS Deducted</th>
-                    <th className="text-right px-3 border-r border-[#CBD5E1]">Net Payable</th>
-                    <th className="text-left px-3">Remarks</th>
+                    <th className="text-left px-3 border-r border-[#CBD5E1]">{tr(lang, 'Date', 'तिथि')}</th>
+                    <th className="text-left px-3 border-r border-[#CBD5E1]">{tr(lang, 'Party', 'पार्टी')}</th>
+                    <th className="text-left px-3 border-r border-[#CBD5E1]">{tr(lang, 'Section', 'धारा')}</th>
+                    <th className="text-right px-3 border-r border-[#CBD5E1]">{tr(lang, 'Gross Amt', 'कुल राशि')}</th>
+                    <th className="text-right px-3 border-r border-[#CBD5E1]">{tr(lang, 'Rate %', 'दर %')}</th>
+                    <th className="text-right px-3 border-r border-[#CBD5E1]">{tr(lang, 'TDS Deducted', 'टीडीएस कटौती')}</th>
+                    <th className="text-right px-3 border-r border-[#CBD5E1]">{tr(lang, 'Net Payable', 'शुद्ध देय')}</th>
+                    <th className="text-left px-3">{tr(lang, 'Remarks', 'टिप्पणी')}</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {activeTds.map((t) => (
-                    <tr key={t.id} className="h-[36px] border-b border-[#CBD5E1]">
-                      <td className="px-3 font-mono border-r border-[#CBD5E1]">{formatDisplayDate(t.date)}</td>
-                      <td className="px-3 font-medium border-r border-[#CBD5E1]">{t.partyName}</td>
-                      <td className="px-3 font-mono font-semibold border-r border-[#CBD5E1]">{t.section}</td>
-                      <td className="px-3 text-right font-mono tabular-nums border-r border-[#CBD5E1]">{formatINR(t.grossAmount)}</td>
-                      <td className="px-3 text-right font-mono tabular-nums border-r border-[#CBD5E1]">{t.tdsRate}%</td>
+                  {activeTds.map((tItem) => (
+                    <tr key={tItem.id} className="h-[36px] border-b border-[#CBD5E1]">
+                      <td className="px-3 font-mono border-r border-[#CBD5E1]">{formatDisplayDate(tItem.date)}</td>
+                      <td className="px-3 font-medium border-r border-[#CBD5E1]">{tItem.partyName}</td>
+                      <td className="px-3 font-mono font-semibold border-r border-[#CBD5E1]">{tItem.section}</td>
+                      <td className="px-3 text-right font-mono tabular-nums border-r border-[#CBD5E1]">{formatINR(tItem.grossAmount)}</td>
+                      <td className="px-3 text-right font-mono tabular-nums border-r border-[#CBD5E1]">{tItem.tdsRate}%</td>
                       <td className="px-3 text-right font-mono tabular-nums text-[#B91C1C] font-semibold border-r border-[#CBD5E1]">
-                        {formatINR(t.tdsAmount)}
+                        {formatINR(tItem.tdsAmount)}
                       </td>
                       <td className="px-3 text-right font-mono tabular-nums text-[#047857] border-r border-[#CBD5E1]">
-                        {formatINR(t.netPayable)}
+                        {formatINR(tItem.netPayable)}
                       </td>
-                      <td className="px-3 text-slate-600">{t.notes}</td>
+                      <td className="px-3 text-slate-600">{tItem.notes}</td>
                     </tr>
                   ))}
+                  {activeTds.length === 0 && (
+                    <tr className="h-[40px]">
+                      <td colSpan={8} className="px-3 text-center text-slate-500">
+                        {tr(lang, 'No TDS deductions recorded yet.', 'अभी तक कोई टीडीएस कटौती दर्ज नहीं है।')}
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -1187,35 +1367,44 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         {effectiveTab === 'brs' && (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
             <div className="bg-white border border-[#CBD5E1] rounded p-3 flex flex-col gap-2">
-              <div className="text-xs font-bold uppercase text-slate-700">Bank Statement CSV (Date,Desc,Ref,Dr,Cr)</div>
+              <div className="text-xs font-bold uppercase text-slate-700">
+                {tr(lang, 'Bank Statement CSV (Date,Desc,Ref,Dr,Cr)', 'बैंक विवरण पंक्तियाँ (तिथि, विवरण, संदर्भ, निकासी, जमा)')}
+              </div>
               <textarea
                 value={bankCsv}
                 onChange={(e) => setBankCsv(e.target.value)}
                 rows={10}
+                placeholder={tr(
+                  lang,
+                  'Paste CSV rows: Date,Description,UTR/Ref,Withdrawal,Deposit',
+                  'बैंक विवरण पेस्ट करें: तिथि, विवरण, संदर्भ संख्या, निकासी, जमा'
+                )}
                 className="w-full font-mono text-[11px] p-2 border border-[#CBD5E1] rounded bg-slate-50"
               />
               <button
                 onClick={handleMarkBrsReconciled}
                 className="h-[34px] px-3 rounded bg-[#047857] text-white text-xs font-semibold hover:bg-emerald-800"
               >
-                Mark Matched Entries Reconciled
+                {tr(lang, 'Mark Matched Entries Reconciled', 'मिलान हुई प्रविष्टियाँ पक्की करें')}
               </button>
             </div>
             <div className="lg:col-span-2 bg-white border border-[#CBD5E1] rounded overflow-hidden">
               <div className="px-3 py-2 bg-slate-50 border-b border-[#CBD5E1] flex items-center justify-between text-xs">
-                <span className="font-bold uppercase text-slate-700">Auto-Reconciliation Results</span>
+                <span className="font-bold uppercase text-slate-700">
+                  {tr(lang, 'Auto-Reconciliation Results', 'स्वतः बैंक मिलान परिणाम')}
+                </span>
                 <span className="font-mono text-slate-600">
-                  Matched: {brsResults.filter((r) => r.status === 'matched').length} / {brsResults.length}
+                  {tr(lang, 'Matched:', 'मिलान:')} {brsResults.filter((r) => r.status === 'matched').length} / {brsResults.length}
                 </span>
               </div>
               <table className="w-full text-xs">
                 <thead>
                   <tr className="bg-slate-100 border-b border-[#CBD5E1] h-[34px]">
-                    <th className="text-left px-3 border-r border-[#CBD5E1]">Date</th>
-                    <th className="text-left px-3 border-r border-[#CBD5E1]">Bank Narration / UTR</th>
-                    <th className="text-right px-3 border-r border-[#CBD5E1]">Withdrawal</th>
-                    <th className="text-right px-3 border-r border-[#CBD5E1]">Deposit</th>
-                    <th className="text-left px-3">Book Match</th>
+                    <th className="text-left px-3 border-r border-[#CBD5E1]">{tr(lang, 'Date', 'तिथि')}</th>
+                    <th className="text-left px-3 border-r border-[#CBD5E1]">{tr(lang, 'Bank Narration / UTR', 'बैंक विवरण / संदर्भ संख्या')}</th>
+                    <th className="text-right px-3 border-r border-[#CBD5E1]">{tr(lang, 'Withdrawal', 'निकासी')}</th>
+                    <th className="text-right px-3 border-r border-[#CBD5E1]">{tr(lang, 'Deposit', 'जमा')}</th>
+                    <th className="text-left px-3">{tr(lang, 'Book Match', 'बही मिलान')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1240,7 +1429,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                         ) : (
                           <div className="flex items-center justify-between gap-2">
                             <span className="px-2 py-0.5 rounded bg-[#FEF2F2] text-[#B91C1C] font-semibold">
-                              Unmatched
+                              {tr(lang, 'Unmatched', 'बेमेल')}
                             </span>
                             <button
                               type="button"
@@ -1248,13 +1437,20 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                               className="h-[24px] inline-flex items-center gap-1 px-2 rounded bg-[#0F172A] hover:bg-slate-800 text-white text-[11px] font-semibold whitespace-nowrap"
                             >
                               <Plus className="w-3 h-3" />
-                              Draft Voucher
+                              {tr(lang, 'Draft Voucher', 'वाउचर बनाएँ')}
                             </button>
                           </div>
                         )}
                       </td>
                     </tr>
                   ))}
+                  {brsResults.length === 0 && (
+                    <tr className="h-[44px]">
+                      <td colSpan={5} className="px-3 text-center text-slate-500">
+                        {tr(lang, 'Paste bank statement rows on the left to match automatically against your Rokad Bank/UPI entries.', 'अपने रोकड़ बैंक/यूपीआई प्रविष्टियों से मिलान करने के लिए बाईं ओर बैंक विवरण पेस्ट करें।')}
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -1266,7 +1462,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           <div className="bg-white border border-[#CBD5E1] rounded overflow-hidden">
             <div className="px-3 py-2 bg-slate-50 border-b border-[#CBD5E1] flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <label className="text-xs font-semibold text-slate-700">Select Party:</label>
+                <label className="text-xs font-semibold text-slate-700">{tr(lang, 'Select Party:', 'पार्टी चुनें:')}</label>
                 <select
                   value={selectedParty?.id ?? ''}
                   onChange={(e) => setSelectedPartyId(e.target.value)}
@@ -1276,34 +1472,34 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     .filter((p) => !p.is_deleted)
                     .map((p) => (
                       <option key={p.id} value={p.id}>
-                        {lang === 'hi' ? p.nameHi : p.name} ({p.city || p.stateName})
+                        {lang === 'hi' ? p.nameHi : p.name} ({p.city || translateStateName(lang, p.stateName)})
                       </option>
                     ))}
                 </select>
               </div>
               <div className="text-xs font-mono font-bold">
-                Closing Balance:{' '}
+                {tr(lang, 'Closing Balance:', 'अंतिम शेष:')}{' '}
                 <span className={partyLedger.closingBalance >= 0 ? 'text-[#047857]' : 'text-[#B91C1C]'}>
                   {formatINR(Math.abs(partyLedger.closingBalance))}{' '}
                   {partyLedger.closingBalance >= 0
                     ? isWestern
-                      ? 'Dr'
-                      : 'Lena'
+                      ? tr(lang, 'Dr', 'डेबिट')
+                      : tr(lang, 'Lena', 'लेना')
                     : isWestern
-                      ? 'Cr'
-                      : 'Dena'}
+                      ? tr(lang, 'Cr', 'क्रेडिट')
+                      : tr(lang, 'Dena', 'देना')}
                 </span>
               </div>
             </div>
             <table className="w-full text-xs">
               <thead>
                 <tr className="bg-slate-100 border-b border-[#CBD5E1] h-[34px]">
-                  <th className="text-left px-3 border-r border-[#CBD5E1]">Date</th>
-                  <th className="text-left px-3 border-r border-[#CBD5E1]">Voucher #</th>
-                  <th className="text-left px-3 border-r border-[#CBD5E1]">Particulars</th>
+                  <th className="text-left px-3 border-r border-[#CBD5E1]">{tr(lang, 'Date', 'तिथि')}</th>
+                  <th className="text-left px-3 border-r border-[#CBD5E1]">{tr(lang, 'Voucher #', 'वाउचर क्र.')}</th>
+                  <th className="text-left px-3 border-r border-[#CBD5E1]">{tr(lang, 'Particulars', 'विवरण')}</th>
                   <th className="text-right px-3 border-r border-[#CBD5E1]">{lblNaam}</th>
                   <th className="text-right px-3 border-r border-[#CBD5E1]">{lblJama}</th>
-                  <th className="text-right px-3">Running Balance</th>
+                  <th className="text-right px-3">{tr(lang, 'Running Balance', 'चालू शेष')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -1321,7 +1517,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     <td className="px-3 text-right font-mono tabular-nums font-semibold">
                       {formatINR(Math.abs(r.runningBalance))}{' '}
                       <span className="text-[10px] text-slate-500">
-                        {r.runningBalance >= 0 ? (isWestern ? 'Dr' : 'Lena') : isWestern ? 'Cr' : 'Dena'}
+                        {r.runningBalance >= 0
+                          ? isWestern
+                            ? tr(lang, 'Dr', 'डेबिट')
+                            : tr(lang, 'Lena', 'लेना')
+                          : isWestern
+                          ? tr(lang, 'Cr', 'क्रेडिट')
+                          : tr(lang, 'Dena', 'देना')}
                       </span>
                     </td>
                   </tr>
@@ -1335,32 +1537,61 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         {effectiveTab === 'daybook' && (
           <div className="bg-white border border-[#CBD5E1] rounded overflow-hidden">
             <div className="px-3 py-2 bg-slate-50 border-b border-[#CBD5E1] text-xs font-bold uppercase text-slate-700">
-              Complete Day Book ({journals.length} Balanced Journal Vouchers)
+              {tr(
+                lang,
+                `Complete Day Book (${journals.length} Balanced Journal Vouchers)`,
+                `संपूर्ण रोजनामचा (${journals.length} संतुलित प्रविष्टियाँ)`
+              )}
             </div>
             <table className="w-full text-xs">
               <thead>
                 <tr className="bg-slate-100 border-b border-[#CBD5E1] h-[34px]">
-                  <th className="text-left px-3 border-r border-[#CBD5E1]">Date</th>
-                  <th className="text-left px-3 border-r border-[#CBD5E1]">Voucher #</th>
-                  <th className="text-left px-3 border-r border-[#CBD5E1]">Description</th>
-                  <th className="text-right px-3 border-r border-[#CBD5E1]">{isWestern ? 'Debit Total' : 'Naam Side'}</th>
-                  <th className="text-right px-3">{isWestern ? 'Credit Total' : 'Jama Side'}</th>
+                  <th className="text-left px-3 border-r border-[#CBD5E1]">{tr(lang, 'Date', 'तिथि')}</th>
+                  <th className="text-left px-3 border-r border-[#CBD5E1]">{tr(lang, 'Voucher #', 'वाउचर क्र.')}</th>
+                  <th className="text-left px-3 border-r border-[#CBD5E1]">{tr(lang, 'Description', 'विवरण')}</th>
+                  <th className="text-right px-3 border-r border-[#CBD5E1]">
+                    {isWestern ? tr(lang, 'Debit Total', 'कुल डेबिट') : tr(lang, 'Naam Side', 'नाम पक्ष')}
+                  </th>
+                  <th className="text-right px-3">
+                    {isWestern ? tr(lang, 'Credit Total', 'कुल क्रेडिट') : tr(lang, 'Jama Side', 'जमा पक्ष')}
+                  </th>
                 </tr>
               </thead>
               <tbody>
                 {[...journals].reverse().map((j) => {
                   const inSum = j.lines.reduce((s, l) => s + l.inflowSide, 0);
                   const outSum = j.lines.reduce((s, l) => s + l.outflowSide, 0);
+                  const vchDisplay =
+                    lang === 'hi' && j.voucherNo === 'OPENING' ? 'प्रारंभिक' : j.voucherNo;
+                  const descDisplay =
+                    lang !== 'hi'
+                      ? j.description
+                      : j.description === 'Opening Balances Brought Forward'
+                        ? 'प्रारंभिक शेष आगे लाया गया'
+                        : j.description
+                            .replace(/^Rokad Jama\b/i, 'रोकड़ जमा')
+                            .replace(/^Rokad Naam\b/i, 'रोकड़ नाम')
+                            .replace(/^Sale Invoice\b/i, 'बिक्री बिल')
+                            .replace(/^Purchase Bill\b/i, 'खरीद बिल')
+                            .replace(/^Byaj Debit\b/i, 'ब्याज नामे')
+                            .replace(/^Salary Slip\b/i, 'वेतन पर्ची');
                   return (
                     <tr key={j.id} className="h-[36px] border-b border-[#CBD5E1] hover:bg-slate-50">
                       <td className="px-3 font-mono border-r border-[#CBD5E1]">{formatDisplayDate(j.date)}</td>
-                      <td className="px-3 font-mono font-semibold border-r border-[#CBD5E1]">{j.voucherNo}</td>
-                      <td className="px-3 border-r border-[#CBD5E1]">{j.description}</td>
+                      <td className="px-3 font-mono font-semibold border-r border-[#CBD5E1]">{vchDisplay}</td>
+                      <td className="px-3 border-r border-[#CBD5E1]">{descDisplay}</td>
                       <td className="px-3 text-right font-mono tabular-nums border-r border-[#CBD5E1]">{formatINR(inSum)}</td>
                       <td className="px-3 text-right font-mono tabular-nums">{formatINR(outSum)}</td>
                     </tr>
                   );
                 })}
+                {journals.length === 0 && (
+                  <tr className="h-[40px]">
+                    <td colSpan={5} className="px-3 text-center text-slate-500">
+                      {tr(lang, 'No journal vouchers posted yet.', 'अभी तक कोई रोजनामचा प्रविष्टि दर्ज नहीं है।')}
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
@@ -1372,32 +1603,46 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             <div className="bg-white border border-[#CBD5E1] rounded overflow-hidden">
               <div className="px-3 py-2 bg-slate-50 border-b border-[#CBD5E1] flex items-center justify-between">
                 <span className="text-xs font-bold uppercase text-slate-800">
-                  Trial Balance ({isWestern ? 'Debit / Credit' : 'Naam / Jama'})
+                  {tr(lang, 'Trial Balance', 'तलपट')} (
+                  {isWestern
+                    ? tr(lang, 'Debit / Credit', 'डेबिट / क्रेडिट')
+                    : tr(lang, 'Naam / Jama', 'नाम / जमा')}
+                  )
                 </span>
                 <span
                   className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
                     trialBalance.isBalanced ? 'bg-[#ECFDF5] text-[#047857]' : 'bg-[#FEF2F2] text-[#B91C1C]'
                   }`}
                 >
-                  {trialBalance.isBalanced ? 'Balanced to Exact Paisa' : 'Out of Balance'}
+                  {trialBalance.isBalanced
+                    ? tr(lang, 'Balanced to Exact Paisa', 'पैसे-पैसे तक पूर्ण संतुलित')
+                    : tr(lang, 'Out of Balance', 'असंतुलित')}
                 </span>
               </div>
               <table className="w-full text-xs">
                 <thead>
                   <tr className="bg-slate-100 border-b border-[#CBD5E1] h-[34px]">
-                    <th className="text-left px-3 border-r border-[#CBD5E1]">Account Head</th>
-                    <th className="text-left px-3 border-r border-[#CBD5E1]">Group</th>
-                    <th className="text-right px-3 border-r border-[#CBD5E1]">{isWestern ? 'Debit (Dr)' : 'Naam (Left)'}</th>
-                    <th className="text-right px-3">{isWestern ? 'Credit (Cr)' : 'Jama (Right)'}</th>
+                    <th className="text-left px-3 border-r border-[#CBD5E1]">{tr(lang, 'Account Head', 'खाता शीर्ष')}</th>
+                    <th className="text-left px-3 border-r border-[#CBD5E1]">{tr(lang, 'Group', 'वर्ग')}</th>
+                    <th className="text-right px-3 border-r border-[#CBD5E1]">
+                      {isWestern ? tr(lang, 'Debit (Dr)', 'डेबिट') : tr(lang, 'Naam (Left)', 'नाम (बायाँ)')}
+                    </th>
+                    <th className="text-right px-3">
+                      {isWestern ? tr(lang, 'Credit (Cr)', 'क्रेडिट') : tr(lang, 'Jama (Right)', 'जमा (दायाँ)')}
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
                   {trialBalance.rows.map((r) => (
                     <tr key={r.accountId} className="h-[36px] border-b border-[#CBD5E1]">
                       <td className="px-3 font-medium border-r border-[#CBD5E1]">
-                        {lang === 'hi' ? r.accountNameHi : r.accountName}
+                        {lang === 'hi'
+                          ? translateSystemAccount(lang, r.accountId || r.accountNameHi || r.accountName)
+                          : r.accountName}
                       </td>
-                      <td className="px-3 uppercase text-[10px] text-slate-500 border-r border-[#CBD5E1]">{r.category}</td>
+                      <td className="px-3 uppercase text-[10px] text-slate-500 border-r border-[#CBD5E1]">
+                        {translateCategory(r.category)}
+                      </td>
                       <td className="px-3 text-right font-mono tabular-nums border-r border-[#CBD5E1]">
                         {formatINR(r.naamTotal)}
                       </td>
@@ -1406,7 +1651,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   ))}
                   <tr className="h-[38px] bg-slate-100 font-bold">
                     <td colSpan={2} className="px-3 border-r border-[#CBD5E1]">
-                      GRAND TOTAL
+                      {tr(lang, 'GRAND TOTAL', 'महायोग')}
                     </td>
                     <td className="px-3 text-right font-mono tabular-nums border-r border-[#CBD5E1]">
                       {formatINR(trialBalance.totalNaam)}
@@ -1421,7 +1666,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div className="bg-white border border-[#CBD5E1] rounded overflow-hidden">
                 <div className="px-3 py-2 bg-[#FEF2F2] text-[#B91C1C] border-b border-[#CBD5E1] text-xs font-bold uppercase">
-                  Liabilities & Capital ({isWestern ? 'Credit' : 'Dena / Jama'})
+                  {tr(lang, 'Liabilities & Capital', 'दायित्व व पूंजी')} (
+                  {isWestern ? tr(lang, 'Credit', 'क्रेडिट') : tr(lang, 'Dena / Jama', 'देना / जमा')})
                 </div>
                 <table className="w-full text-xs">
                   <tbody>
@@ -1432,7 +1678,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       </tr>
                     ))}
                     <tr className="h-[38px] bg-slate-100 font-bold">
-                      <td className="px-3">Total Liabilities & Capital</td>
+                      <td className="px-3">{tr(lang, 'Total Liabilities & Capital', 'कुल दायित्व व पूंजी')}</td>
                       <td className="px-3 text-right font-mono tabular-nums">{formatINR(balanceSheet.totalLiabilities)}</td>
                     </tr>
                   </tbody>
@@ -1440,7 +1686,8 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
               </div>
               <div className="bg-white border border-[#CBD5E1] rounded overflow-hidden">
                 <div className="px-3 py-2 bg-[#ECFDF5] text-[#047857] border-b border-[#CBD5E1] text-xs font-bold uppercase">
-                  Assets & Receivables ({isWestern ? 'Debit' : 'Lena / Sampatti'})
+                  {tr(lang, 'Assets & Receivables', 'संपत्ति व प्राप्य राशि')} (
+                  {isWestern ? tr(lang, 'Debit', 'डेबिट') : tr(lang, 'Lena / Sampatti', 'लेना / संपत्ति')})
                 </div>
                 <table className="w-full text-xs">
                   <tbody>
@@ -1451,7 +1698,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                       </tr>
                     ))}
                     <tr className="h-[38px] bg-slate-100 font-bold">
-                      <td className="px-3">Total Assets</td>
+                      <td className="px-3">{tr(lang, 'Total Assets', 'कुल संपत्ति')}</td>
                       <td className="px-3 text-right font-mono tabular-nums">{formatINR(balanceSheet.totalAssets)}</td>
                     </tr>
                   </tbody>

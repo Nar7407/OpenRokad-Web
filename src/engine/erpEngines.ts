@@ -3,14 +3,16 @@ import type {
   CompanySettings,
   Employee,
   Gstr2bRecord,
+  HajriStatus,
   InventoryItem,
   Invoice,
+  Language,
   Party,
   RokadEntry,
   SalarySlip,
   TdsEntry,
 } from '../types/models';
-import { INDIAN_STATES } from '../i18n/translations';
+import { INDIAN_STATES, translateUnit } from '../i18n/translations';
 import { round2 } from './talpati';
 
 /**
@@ -537,8 +539,10 @@ export function runSmartMistakeFinder(
     closingCashToday?: number;
     openUchantiCount?: number;
     openUchantiTotal?: number;
+    lang?: Language;
   }
 ): DiagnosticIssue[] {
+  const hi = options?.lang === 'hi';
   const issues: DiagnosticIssue[] = [];
 
   if (!trialBalanceBalanced) {
@@ -546,8 +550,10 @@ export function runSmartMistakeFinder(
       id: 'diag_tb',
       severity: 'high',
       category: 'Integrity',
-      title: 'Trial Balance Out of Balance',
-      detail: 'Run Auto-Recompile to re-index background double-entry postings.',
+      title: hi ? 'तलपट असंतुलित है' : 'Trial Balance Out of Balance',
+      detail: hi
+        ? 'पृष्ठभूमि दोहरी-प्रविष्टि खातों को पुनः अनुक्रमित करने के लिए स्वचालित पुनर्गणना चलाएँ।'
+        : 'Run Auto-Recompile to re-index background double-entry postings.',
     });
   }
 
@@ -556,8 +562,12 @@ export function runSmartMistakeFinder(
       id: 'diag_neg_cash',
       severity: 'high',
       category: 'Cashbook',
-      title: `Negative Cash-in-Hand (₹${options.closingCashToday.toFixed(2)})`,
-      detail: 'Cash payments exceed opening cash + cash receipts. Check missing Jama entries or opening cash balance.',
+      title: hi
+        ? `ऋणात्मक नकद शेष (₹${options.closingCashToday.toFixed(2)})`
+        : `Negative Cash-in-Hand (₹${options.closingCashToday.toFixed(2)})`,
+      detail: hi
+        ? 'नकद भुगतान, प्रारंभिक नकद व नकद आवक से अधिक हैं। छूटी हुई जमा प्रविष्टियाँ या प्रारंभिक नकद शेष जाँचें।'
+        : 'Cash payments exceed opening cash + cash receipts. Check missing Jama entries or opening cash balance.',
     });
   }
 
@@ -566,8 +576,12 @@ export function runSmartMistakeFinder(
       id: 'diag_open_uchanti',
       severity: 'info',
       category: 'Uchanti',
-      title: `${options.openUchantiCount} Unsettled Uchanti Advance(s) (₹${(options.openUchantiTotal ?? 0).toFixed(2)})`,
-      detail: 'Temporary cash advances given to staff/drivers are still open. Settle them into Cash Return, Expense, or Party.',
+      title: hi
+        ? `${options.openUchantiCount} बकाया उचंती अग्रिम (₹${(options.openUchantiTotal ?? 0).toFixed(2)})`
+        : `${options.openUchantiCount} Unsettled Uchanti Advance(s) (₹${(options.openUchantiTotal ?? 0).toFixed(2)})`,
+      detail: hi
+        ? 'कर्मचारियों या चालकों को दिए गए अस्थायी नकद अग्रिम अभी खुले हैं। उन्हें नकद वापसी, खर्च या पार्टी खाते में समायोजित करें।'
+        : 'Temporary cash advances given to staff/drivers are still open. Settle them into Cash Return, Expense, or Party.',
       fixType: 'open_uchanti',
     });
   }
@@ -575,14 +589,17 @@ export function runSmartMistakeFinder(
   const activeItems = items.filter((i) => !i.is_deleted);
   const itemNameMap = new Map<string, InventoryItem>();
   for (const it of activeItems) {
+    const itemDisplayName = hi ? it.nameHi || it.name : it.name;
     const total = Object.values(it.godownStock).reduce((s, q) => s + q, 0);
     if (total < 0) {
       issues.push({
         id: `diag_neg_${it.id}`,
         severity: 'high',
         category: 'Stock',
-        title: `Negative Stock: ${it.name}`,
-        detail: `Current balance is ${total} ${it.secondaryUnit}. Check missing purchase bills or zero-adjust stock.`,
+        title: hi ? `ऋणात्मक स्टॉक: ${itemDisplayName}` : `Negative Stock: ${it.name}`,
+        detail: hi
+          ? `वर्तमान शेष ${total} ${translateUnit('hi', it.secondaryUnit)} है। छूटे खरीद बिल जाँचें या स्टॉक शून्य-समायोजित करें।`
+          : `Current balance is ${total} ${it.secondaryUnit}. Check missing purchase bills or zero-adjust stock.`,
         fixType: 'zero_negative_stock',
         targetId: it.id,
       });
@@ -592,10 +609,27 @@ export function runSmartMistakeFinder(
         id: `diag_hsn_${it.id}`,
         severity: 'medium',
         category: 'GST',
-        title: `Missing / Short HSN Code: ${it.name}`,
-        detail: 'Add a valid 4–8 digit HSN code for compliant GSTR-1 & E-Way Bill filing.',
+        title: hi ? `अनुपलब्ध या छोटा एचएसएन कोड: ${itemDisplayName}` : `Missing / Short HSN Code: ${it.name}`,
+        detail: hi
+          ? 'सही जीएसटीआर-1 व ई-वे बिल दाखिल करने के लिए मान्य 4–8 अंकों का एचएसएन कोड जोड़ें।'
+          : 'Add a valid 4–8 digit HSN code for compliant GSTR-1 & E-Way Bill filing.',
         fixType: 'set_item_hsn',
         targetId: it.id,
+      });
+    }
+    const validGstSlabs = [0, 0.25, 3, 5, 12, 18, 28];
+    if (
+      (!it.taxSlabs || it.taxSlabs.length === 0) &&
+      (!Number.isFinite(it.gstPercent) || !validGstSlabs.includes(it.gstPercent))
+    ) {
+      issues.push({
+        id: `diag_gst_rate_${it.id}`,
+        severity: 'medium',
+        category: 'GST',
+        title: hi ? `अमान्य जीएसटी दर (${it.gstPercent}%): ${itemDisplayName}` : `Unmapped GST Rate (${it.gstPercent}%): ${it.name}`,
+        detail: hi
+          ? 'मानक भारतीय जीएसटी स्लैब (0%, 3%, 5%, 12%, 18%, 28%) में से मान्य कर दर चुनें।'
+          : 'Assign a standard Indian GST slab (0%, 3%, 5%, 12%, 18%, or 28%) for compliant returns.',
       });
     }
     const norm = it.name.trim().toLowerCase();
@@ -605,8 +639,10 @@ export function runSmartMistakeFinder(
         id: `diag_dup_item_${it.id}`,
         severity: 'medium',
         category: 'Stock',
-        title: `Duplicate Item Name: ${it.name}`,
-        detail: 'Two inventory items share the exact same name. Merge them to keep stock accurate.',
+        title: hi ? `दोहराया गया वस्तु नाम: ${itemDisplayName}` : `Duplicate Item Name: ${it.name}`,
+        detail: hi
+          ? 'दो स्टॉक वस्तुओं का नाम एक जैसा है। सटीक स्टॉक रखने के लिए उन्हें विलय करें।'
+          : 'Two inventory items share the exact same name. Merge them to keep stock accurate.',
         fixType: 'merge_duplicate_items',
         targetId: it.id,
         secondaryId: prevItem.id,
@@ -619,13 +655,16 @@ export function runSmartMistakeFinder(
   const activeParties = parties.filter((p) => !p.is_deleted);
   const partyNameMap = new Map<string, Party>();
   for (const p of activeParties) {
+    const partyDisplayName = hi ? p.nameHi || p.name : p.name;
     if (p.gstin && !validateAndLookupGstin(p.gstin).valid) {
       issues.push({
         id: `diag_gstin_${p.id}`,
         severity: 'medium',
         category: 'GST',
-        title: `Invalid GSTIN Format: ${p.name}`,
-        detail: `GSTIN "${p.gstin}" failed 15-character validation.`,
+        title: hi ? `अमान्य जीएसटीआईएन प्रारूप: ${partyDisplayName}` : `Invalid GSTIN Format: ${p.name}`,
+        detail: hi
+          ? `जीएसटीआईएन "${p.gstin}" 15-अक्षर की जाँच में विफल रहा।`
+          : `GSTIN "${p.gstin}" failed 15-character validation.`,
       });
     }
     const bal = partyBalances[p.id] ?? 0;
@@ -634,8 +673,10 @@ export function runSmartMistakeFinder(
         id: `diag_cred_${p.id}`,
         severity: 'medium',
         category: 'Credit',
-        title: `Credit Limit Breached: ${p.name}`,
-        detail: `Current pending ₹${bal.toFixed(2)} exceeds limit ₹${p.creditLimitAmount.toFixed(2)}.`,
+        title: hi ? `उधार सीमा पार हुई: ${partyDisplayName}` : `Credit Limit Breached: ${p.name}`,
+        detail: hi
+          ? `वर्तमान बकाया ₹${bal.toFixed(2)} निर्धारित सीमा ₹${p.creditLimitAmount.toFixed(2)} से अधिक है।`
+          : `Current pending ₹${bal.toFixed(2)} exceeds limit ₹${p.creditLimitAmount.toFixed(2)}.`,
       });
     }
     const norm = p.name.trim().toLowerCase();
@@ -645,8 +686,10 @@ export function runSmartMistakeFinder(
         id: `diag_dup_party_${p.id}`,
         severity: 'medium',
         category: 'Integrity',
-        title: `Duplicate Party Ledger: ${p.name}`,
-        detail: 'Two party ledgers have identical names. Merge them to consolidate bills and Rokad entries.',
+        title: hi ? `दोहराया गया पार्टी खाता: ${partyDisplayName}` : `Duplicate Party Ledger: ${p.name}`,
+        detail: hi
+          ? 'दो पार्टी खातों के नाम एक जैसे हैं। बिल और रोकड़ प्रविष्टियाँ समेकित करने के लिए उन्हें विलय करें।'
+          : 'Two party ledgers have identical names. Merge them to consolidate bills and Rokad entries.',
         fixType: 'merge_duplicate_parties',
         targetId: p.id,
         secondaryId: prevParty.id,
@@ -657,6 +700,7 @@ export function runSmartMistakeFinder(
   }
 
   const activePartyIds = new Set(activeParties.map((p) => p.id));
+  const seenBillNos = new Map<string, Invoice>();
   for (const inv of invoices) {
     if (inv.is_deleted) continue;
     if (inv.partyId && !inv.partyId.startsWith('sys_') && !activePartyIds.has(inv.partyId)) {
@@ -664,21 +708,96 @@ export function runSmartMistakeFinder(
         id: `diag_unlinked_inv_${inv.id}`,
         severity: 'medium',
         category: 'Integrity',
-        title: `Unlinked Voucher Party: ${inv.invoiceNo}`,
-        detail: `Invoice "${inv.invoiceNo}" references a deleted or missing party (${inv.partyName}).`,
+        title: hi ? `असंबद्ध वाउचर पार्टी: ${inv.invoiceNo}` : `Unlinked Voucher Party: ${inv.invoiceNo}`,
+        detail: hi
+          ? `बिल "${inv.invoiceNo}" किसी हटाई गई या अनुपलब्ध पार्टी (${inv.partyName}) से जुड़ा है।`
+          : `Invoice "${inv.invoiceNo}" references a deleted or missing party (${inv.partyName}).`,
       });
+    }
+    // Zero-Rate / Zero-Total Bill detection (Sale / Purchase / Vikray Parchi)
+    if (inv.type === 'sale' || inv.type === 'purchase' || inv.type === 'vikray_parchi') {
+      const zeroRateLines = inv.lines.filter((l) => !l.rate || l.rate <= 0);
+      if (zeroRateLines.length > 0 || inv.grandTotal <= 0) {
+        issues.push({
+          id: `diag_zero_rate_${inv.id}`,
+          severity: 'high',
+          category: 'Integrity',
+          title: hi ? `शून्य दर वाला बिल: ${inv.invoiceNo}` : `Zero-Rate Bill: ${inv.invoiceNo}`,
+          detail: hi
+            ? `${inv.date} के इस बिल में ${zeroRateLines.length || 1} पंक्ति की दर ₹0 है या कुल राशि ₹0 है।`
+            : `Bill dated ${inv.date} has ${zeroRateLines.length || 1} line item(s) at ₹0 rate or ₹0 grand total.`,
+        });
+      }
+      // Duplicate Bill Number detection (same bill type + normalized invoiceNo)
+      const normNo = `${inv.type}|${(inv.invoiceNo || '').trim().toUpperCase()}`;
+      if (inv.invoiceNo && inv.invoiceNo.trim()) {
+        const firstInv = seenBillNos.get(normNo);
+        if (firstInv) {
+          issues.push({
+            id: `diag_dup_bill_${inv.id}`,
+            severity: 'high',
+            category: 'GST',
+            title: hi ? `दोहराया गया बिल नंबर: ${inv.invoiceNo}` : `Duplicate Bill Number: ${inv.invoiceNo}`,
+            detail: hi
+              ? `बिल संख्या "${inv.invoiceNo}" ${firstInv.date} और ${inv.date} पर एक से अधिक बार उपयोग हुई है।`
+              : `Invoice number "${inv.invoiceNo}" appears multiple times (${firstInv.date} & ${inv.date}).`,
+          });
+        } else {
+          seenBillNos.set(normNo, inv);
+        }
+      }
     }
     if (inv.type === 'sale' && inv.grandTotal > 50000 && !inv.vehicleNo && inv.isInterState) {
       issues.push({
         id: `diag_ewb_${inv.id}`,
         severity: 'info',
         category: 'GST',
-        title: `E-Way Bill Recommended: ${inv.invoiceNo}`,
-        detail: `Inter-state invoice of ₹${inv.grandTotal.toFixed(2)} exceeds ₹50,000 threshold.`,
+        title: hi ? `ई-वे बिल अनुशंसित: ${inv.invoiceNo}` : `E-Way Bill Recommended: ${inv.invoiceNo}`,
+        detail: hi
+          ? `₹${inv.grandTotal.toFixed(2)} का अंतर-राज्यीय बिल ₹50,000 की सीमा से अधिक है।`
+          : `Inter-state invoice of ₹${inv.grandTotal.toFixed(2)} exceeds ₹50,000 threshold.`,
       });
     }
     if (settings.freezeDate && inv.date <= settings.freezeDate) {
       // Frozen records are protected
+    }
+  }
+
+  // Chronological Negative Cash Day scan across all Rokad dates
+  const dailyCashDelta = new Map<string, number>();
+  for (const r of rokadEntries) {
+    if (r.is_deleted || r.paymentChannel !== 'cash') continue;
+    const prev = dailyCashDelta.get(r.date) ?? 0;
+    const delta = r.side === 'jama' ? r.cashAmount : -r.cashAmount;
+    dailyCashDelta.set(r.date, round2(prev + delta));
+  }
+  const linkedInvIds = new Set(
+    rokadEntries.filter((r) => !r.is_deleted && r.linkedInvoiceId).map((r) => r.linkedInvoiceId!)
+  );
+  for (const inv of invoices) {
+    if (inv.is_deleted || linkedInvIds.has(inv.id)) continue;
+    if (inv.paymentMode !== 'cash' || inv.amountReceived <= 0) continue;
+    if (inv.type !== 'sale' && inv.type !== 'purchase' && inv.type !== 'vikray_parchi') continue;
+    const prev = dailyCashDelta.get(inv.date) ?? 0;
+    const delta = inv.type === 'purchase' ? -inv.amountReceived : inv.amountReceived;
+    dailyCashDelta.set(inv.date, round2(prev + delta));
+  }
+  const sortedCashDates = Array.from(dailyCashDelta.keys()).sort();
+  let runningCash = round2(settings.openingCashBalance || 0);
+  for (const dt of sortedCashDates) {
+    runningCash = round2(runningCash + (dailyCashDelta.get(dt) ?? 0));
+    if (runningCash < 0) {
+      issues.push({
+        id: `diag_neg_cash_day_${dt}`,
+        severity: 'high',
+        category: 'Cashbook',
+        title: hi
+          ? `ऋणात्मक रोकड़ दिवस (${dt}): ₹${runningCash.toFixed(2)}`
+          : `Negative Cash Day (${dt}): ₹${runningCash.toFixed(2)}`,
+        detail: hi
+          ? `${dt} को दिन के अंत में नकद शेष शून्य से नीचे चला गया। छूटी जमा प्रविष्टि या प्रारंभिक रोकड़ जाँचें।`
+          : `Closing cash balance dropped below zero on ${dt}. Verify missing cash receipts or opening cash.`,
+      });
     }
   }
 
@@ -695,12 +814,15 @@ export function runSmartMistakeFinder(
     if (list.length > 1) {
       const [dt, side, , amt] = key.split('|');
       const dup = list[list.length - 1];
+      const sideLabel = hi ? (side === 'jama' ? 'जमा' : 'नाम') : side.toUpperCase();
       issues.push({
         id: `diag_dup_${dup.id}`,
         severity: 'medium',
         category: 'Cashbook',
-        title: `Possible Duplicate Rokad Entry (${dt})`,
-        detail: `${list.length} identical ${side.toUpperCase()} entries of ₹${amt} for ${dup.partyName} on the same day.`,
+        title: hi ? `संभावित दोहरी रोकड़ प्रविष्टि (${dt})` : `Possible Duplicate Rokad Entry (${dt})`,
+        detail: hi
+          ? `एक ही दिन ${dup.partyName} के लिए ₹${amt} की ${list.length} समान ${sideLabel} प्रविष्टियाँ मिलीं।`
+          : `${list.length} identical ${sideLabel} entries of ₹${amt} for ${dup.partyName} on the same day.`,
         fixType: 'delete_duplicate_rokad',
         targetId: dup.id,
       });
@@ -708,4 +830,32 @@ export function runSmartMistakeFinder(
   }
 
   return issues;
+}
+
+/**
+ * 10. Staff Hajri (Monthly Attendance) Tally Helper
+ * Counts Present (1 day), Half-Day (0.5 day), and Absent (0 day) entries for a YYYY-MM month.
+ */
+export function computeMonthlyHajriSummary(
+  attendance: Record<string, HajriStatus> | undefined,
+  yearMonth: string
+): { presentDays: number; halfDays: number; absentDays: number; effectiveDays: number } {
+  let presentDays = 0;
+  let halfDays = 0;
+  let absentDays = 0;
+  if (attendance && yearMonth) {
+    const prefix = `${yearMonth}-`;
+    for (const [dateKey, status] of Object.entries(attendance)) {
+      if (!dateKey.startsWith(prefix)) continue;
+      if (status === 'P') presentDays += 1;
+      else if (status === 'H') halfDays += 1;
+      else if (status === 'A') absentDays += 1;
+    }
+  }
+  return {
+    presentDays,
+    halfDays,
+    absentDays,
+    effectiveDays: round2(presentDays + halfDays * 0.5),
+  };
 }

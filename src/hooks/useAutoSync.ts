@@ -14,7 +14,14 @@ import {
   setOfflineLocalModeAcceptedSync,
   type OnboardingState,
 } from '../engine/onboardingState';
-import { db, setCachedMembershipSync, subscribeToLocalWrites, updateSyncMeta } from '../db/database';
+import {
+  db,
+  deleteQueuedSyncItem,
+  setCachedMembershipSync,
+  subscribeToLocalWrites,
+  updateSyncMeta,
+} from '../db/database';
+import { mergeQueuedSyncItems, type QueuedSyncItem } from '../engine/syncQueueHelper';
 import {
   applyShopMembershipToLocalSettings,
   createShopAsOwner,
@@ -55,6 +62,7 @@ export interface AutoSyncController {
   authError: string;
   syncState: SyncVisualState;
   pendingCount: number;
+  queuedItems: QueuedSyncItem[];
   lastSyncedAt: number | null;
   lastMessage: string;
   syncLogs: SyncLogEntry[];
@@ -63,6 +71,7 @@ export interface AutoSyncController {
   signIn: () => Promise<void>;
   signOut: () => Promise<void>;
   syncNow: () => Promise<void>;
+  removeQueuedItem: (envelopeId: string, outboxIds?: string[]) => Promise<void>;
   createShop: (payload: CreateShopPayload) => Promise<ShopMembership>;
   joinShopWithCode: (code: string, displayName?: string) => Promise<ShopMembership>;
   switchActiveShop: (shopId: string) => Promise<void>;
@@ -116,11 +125,15 @@ export function useAutoSync(settings: CompanySettings | undefined): AutoSyncCont
   profileRef.current = profile;
   membershipRef.current = membership;
 
-  const pendingOutboxCount =
-    useLiveQuery(() => db.sync_outbox.where('sync_status').equals('pending').count(), []) ?? 0;
-  const pendingEventsCount =
-    useLiveQuery(() => db.sync_events.where('sync_status').equals('pending').count(), []) ?? 0;
-  const pendingCount = Math.max(pendingOutboxCount, pendingEventsCount);
+  const queuedItems =
+    useLiveQuery(async () => {
+      const [events, outbox] = await Promise.all([
+        db.sync_events.where('sync_status').anyOf(['pending', 'failed']).toArray(),
+        db.sync_outbox.where('sync_status').anyOf(['pending', 'failed']).toArray(),
+      ]);
+      return mergeQueuedSyncItems(events, outbox);
+    }, []) ?? [];
+  const pendingCount = queuedItems.length;
 
   const syncLogs =
     useLiveQuery(
@@ -536,6 +549,10 @@ export function useAutoSync(settings: CompanySettings | undefined): AutoSyncCont
     [availableShops, executeSync, refreshShopTeam]
   );
 
+  const removeQueuedItem = useCallback(async (envelopeId: string, outboxIds: string[] = []) => {
+    await deleteQueuedSyncItem(envelopeId, outboxIds);
+  }, []);
+
   const syncNow = useCallback(async () => {
     await executeSync();
     await refreshShopTeam();
@@ -569,6 +586,7 @@ export function useAutoSync(settings: CompanySettings | undefined): AutoSyncCont
     authError,
     syncState,
     pendingCount,
+    queuedItems,
     lastSyncedAt,
     lastMessage,
     syncLogs,
@@ -577,6 +595,7 @@ export function useAutoSync(settings: CompanySettings | undefined): AutoSyncCont
     signIn,
     signOut,
     syncNow,
+    removeQueuedItem,
     createShop,
     joinShopWithCode,
     switchActiveShop,

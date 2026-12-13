@@ -9,7 +9,16 @@ import type {
   RokadEntry,
 } from '../types/models';
 import { computeRokadCashForDate } from '../engine/accounting';
-import { formatDisplayDate, formatINR, todayISO } from '../i18n/translations';
+import {
+  formatDisplayDate,
+  formatFinancialYear,
+  formatINR,
+  todayISO,
+  tr,
+  translateFirmName,
+  translatePaymentMode,
+  translateStateName,
+} from '../i18n/translations';
 
 export type BahiPrintFormat = 'rokad_panna' | 'jama_bahi' | 'nakal_bahi' | 'daybook_rokad';
 
@@ -58,7 +67,6 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
   const dayNaam = useMemo(() => cashDay.dayEntries.filter((r) => r.side === 'naam'), [cashDay.dayEntries]);
   const rokadGrandBalance = cashDay.openingForDay + cashDay.dayJamaCash;
 
-  // All Jama entries for Jama Bahi
   const allJamaEntries = useMemo(
     () =>
       rokadEntries
@@ -66,6 +74,17 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
         .sort((a, b) => a.date.localeCompare(b.date) || a.updated_at - b.updated_at),
     [rokadEntries]
   );
+
+  const invTypeLabel = (type: Invoice['type']) => {
+    if (type === 'sale') return tr(printLang, 'SALE', 'बिक्री');
+    if (type === 'purchase') return tr(printLang, 'PURCHASE', 'खरीद');
+    if (type === 'estimate') return tr(printLang, 'ESTIMATE', 'अनुमान');
+    if (type === 'challan') return tr(printLang, 'CHALLAN', 'चालान');
+    if (type === 'vikray_parchi') return tr(printLang, 'VIKRAY', 'पर्ची');
+    if (type === 'sale_order') return tr(printLang, 'SALE ORDER', 'बिक्री ऑर्डर');
+    if (type === 'purchase_order') return tr(printLang, 'PUR ORDER', 'खरीद ऑर्डर');
+    return tr(printLang, 'VOUCHER', 'वाउचर');
+  };
 
   // Nakal Bahi chronological register (Invoices + Rokad)
   const nakalRows = useMemo(() => {
@@ -85,9 +104,9 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
       rows.push({
         date: inv.date,
         vchNo: inv.invoiceNo,
-        typeLabel: inv.type.toUpperCase(),
+        typeLabel: invTypeLabel(inv.type),
         party: printLang === 'hi' ? inv.partyNameHi : inv.partyName,
-        particulars: `${inv.lines.length} item(s) · ${inv.paymentMode.toUpperCase()}`,
+        particulars: `${inv.lines.length} ${tr(printLang, 'item(s)', 'आइटम')} · ${translatePaymentMode(printLang, inv.paymentMode)}`,
         taxable: inv.subTotalTaxable,
         gst: inv.totalCgst + inv.totalSgst + inv.totalIgst + inv.totalCess,
         amount: inv.grandTotal,
@@ -99,9 +118,11 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
       rows.push({
         date: r.date,
         vchNo: r.voucherNo || `RKD-${r.id.slice(-4).toUpperCase()}`,
-        typeLabel: r.side === 'jama' ? 'JAMA' : 'NAAM',
+        typeLabel: r.side === 'jama' ? tr(printLang, 'JAMA', 'जमा') : tr(printLang, 'NAAM', 'नाम'),
         party: printLang === 'hi' ? r.partyNameHi : r.partyName,
-        particulars: r.narration || `${r.paymentChannel.toUpperCase()} entry`,
+        particulars:
+          r.narration ||
+          `${translatePaymentMode(printLang, r.paymentChannel)} ${tr(printLang, 'entry', 'प्रविष्टि')}`,
         taxable: 0,
         gst: 0,
         amount: r.cashAmount,
@@ -111,7 +132,7 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
     return rows.sort((a, b) => b.date.localeCompare(a.date));
   }, [invoices, rokadEntries, printLang]);
 
-  // Day Book formatted in Traditional Rokad Panna two-sided style (filterable by Sale / Purchase / Bank / Journal)
+  // Day Book formatted in Traditional Rokad Panna two-sided style
   const daybookTwoSided = useMemo(() => {
     const leftJama: Array<{ date: string; vch: string; party: string; note: string; amount: number }> = [];
     const rightNaam: Array<{ date: string; vch: string; party: string; note: string; amount: number }> = [];
@@ -122,8 +143,8 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
         leftJama.push({
           date: inv.date,
           vch: inv.invoiceNo,
-          party: inv.partyName,
-          note: `Sale (${inv.paymentMode.toUpperCase()})`,
+          party: printLang === 'hi' ? inv.partyNameHi : inv.partyName,
+          note: `${tr(printLang, 'Sale', 'बिक्री')} (${translatePaymentMode(printLang, inv.paymentMode)})`,
           amount: inv.grandTotal,
         });
       }
@@ -134,8 +155,8 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
         rightNaam.push({
           date: inv.date,
           vch: inv.invoiceNo,
-          party: inv.partyName,
-          note: `Purchase (${inv.paymentMode.toUpperCase()})`,
+          party: printLang === 'hi' ? inv.partyNameHi : inv.partyName,
+          note: `${tr(printLang, 'Purchase', 'खरीद')} (${translatePaymentMode(printLang, inv.paymentMode)})`,
           amount: inv.grandTotal,
         });
       }
@@ -147,8 +168,8 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
         const item = {
           date: r.date,
           vch: r.voucherNo || 'RKD',
-          party: r.partyName,
-          note: `${r.paymentChannel.toUpperCase()}${r.narration ? ` · ${r.narration}` : ''}`,
+          party: printLang === 'hi' ? r.partyNameHi : r.partyName,
+          note: `${translatePaymentMode(printLang, r.paymentChannel)}${r.narration ? ` · ${r.narration}` : ''}`,
           amount: r.cashAmount,
         };
         if (r.side === 'jama') leftJama.push(item);
@@ -164,14 +185,14 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
           date: j.date,
           vch: j.voucherNo,
           party: j.description,
-          note: `${j.lines.length} legs (Cr/Jama)`,
+          note: `${j.lines.length} ${tr(printLang, 'legs (Jama)', 'पक्ष (जमा)')}`,
           amount: outSum,
         });
         rightNaam.push({
           date: j.date,
           vch: j.voucherNo,
           party: j.description,
-          note: `${j.lines.length} legs (Dr/Naam)`,
+          note: `${j.lines.length} ${tr(printLang, 'legs (Naam)', 'पक्ष (नाम)')}`,
           amount: inSum,
         });
       }
@@ -183,16 +204,26 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
       leftTotal: leftJama.reduce((s, x) => s + x.amount, 0),
       rightTotal: rightNaam.reduce((s, x) => s + x.amount, 0),
     };
-  }, [daybookFilter, invoices, rokadEntries, journals]);
+  }, [daybookFilter, invoices, rokadEntries, journals, printLang]);
 
   const isWestern = notation === 'western';
+  const daybookFilterLabel =
+    daybookFilter === 'all'
+      ? tr(printLang, 'ALL BOOKS', 'सभी बहियाँ')
+      : daybookFilter === 'sale'
+      ? tr(printLang, 'SALE BOOK', 'बिक्री बही')
+      : daybookFilter === 'purchase'
+      ? tr(printLang, 'PURCHASE BOOK', 'खरीद बही')
+      : daybookFilter === 'bank'
+      ? tr(printLang, 'BANK / UPI BOOK', 'बैंक / यूपीआई बही')
+      : tr(printLang, 'JOURNAL BOOK', 'जर्नल बही');
 
   return (
     <div
       className="fixed inset-0 z-50 bg-slate-900/65 flex items-center justify-center p-3"
       role="dialog"
       aria-modal="true"
-      aria-label="Traditional Bahi Print Engine"
+      aria-label={tr(printLang, 'Traditional Bahi Print Engine', 'पारंपरिक बही प्रिंट इंजन')}
     >
       <div className="bg-white border border-[#CBD5E1] rounded w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden shadow-xl">
         {/* Top Toolbar (No-Print) */}
@@ -200,17 +231,17 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
           <div className="flex items-center gap-2">
             <BookOpen className="w-4 h-4 text-amber-400" />
             <span className="text-xs font-bold tracking-tight">
-              Traditional Indian Bahi Print Engine
+              {tr(printLang, 'Traditional Indian Bahi Print Engine', 'पारंपरिक भारतीय बही प्रिंट इंजन')}
             </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
-                ['rokad_panna', 'Rokad Panna (2-Side)'],
-                ['jama_bahi', 'Jama Bahi'],
-                ['nakal_bahi', 'Nakal Bahi'],
-                ['daybook_rokad', 'Day Book (Rokad Style)'],
+                ['rokad_panna', tr(printLang, 'Rokad Panna (2-Side)', 'रोकड़ पन्ना (दो-पक्षीय)')],
+                ['jama_bahi', tr(printLang, 'Jama Bahi', 'जमा बही')],
+                ['nakal_bahi', tr(printLang, 'Nakal Bahi', 'नकल बही')],
+                ['daybook_rokad', tr(printLang, 'Day Book (Rokad Style)', 'रोजनामचा (रोकड़ शैली)')],
               ] as const
             ).map(([id, label]) => (
               <button
@@ -244,11 +275,11 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
                 }
                 className="h-[28px] px-2 text-[11px] bg-slate-800 text-white border border-slate-700 rounded"
               >
-                <option value="all">All Books</option>
-                <option value="sale">Sale Book</option>
-                <option value="purchase">Purchase Book</option>
-                <option value="bank">Bank / UPI Book</option>
-                <option value="journal">Journal Book</option>
+                <option value="all">{tr(printLang, 'All Books', 'सभी बहियाँ')}</option>
+                <option value="sale">{tr(printLang, 'Sale Book', 'बिक्री बही')}</option>
+                <option value="purchase">{tr(printLang, 'Purchase Book', 'खरीद बही')}</option>
+                <option value="bank">{tr(printLang, 'Bank / UPI Book', 'बैंक / यूपीआई बही')}</option>
+                <option value="journal">{tr(printLang, 'Journal Book', 'जर्नल बही')}</option>
               </select>
             )}
 
@@ -257,7 +288,7 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
               onClick={() => setPrintLang((l) => (l === 'en' ? 'hi' : 'en'))}
               className="h-[28px] px-2 rounded bg-slate-800 border border-slate-700 text-[11px] font-semibold text-amber-300"
             >
-              {printLang === 'en' ? 'EN / हिं' : 'हिं / EN'}
+              {printLang === 'en' ? 'हिन्दी' : 'अंग्रेज़ी'}
             </button>
 
             <button
@@ -266,14 +297,14 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
               className="h-[28px] px-3 rounded bg-[#047857] hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1"
             >
               <Printer className="w-3.5 h-3.5" />
-              <span>Print Bahi</span>
+              <span>{tr(printLang, 'Print Bahi', 'बही प्रिंट करें')}</span>
             </button>
 
             <button
               type="button"
               onClick={onClose}
               className="p-1 rounded hover:bg-slate-800 text-slate-300"
-              aria-label="Close"
+              aria-label={tr(printLang, 'Close', 'बंद करें')}
             >
               <X className="w-4 h-4" />
             </button>
@@ -290,36 +321,31 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
             <div className="border-b-2 border-slate-900 pb-2.5 mb-3 flex items-start justify-between gap-4">
               <div>
                 <div className="text-[11px] font-semibold uppercase tracking-widest text-slate-500">
-                  {printLang === 'hi' ? '॥ श्री गणेशाय नमः ॥' : 'TRADITIONAL BAHI-KHATA REGISTER'}
+                  {tr(printLang, 'TRADITIONAL BAHI-KHATA REGISTER', '॥ श्री गणेशाय नमः ॥')}
                 </div>
                 <h2 className="text-lg font-bold text-slate-900">
-                  {printLang === 'hi' ? settings.firmNameHi : settings.firmName}
+                  {translateFirmName(printLang, settings.firmName, settings.firmNameHi)}
                 </h2>
                 <div className="text-[11px] text-slate-600">
-                  {settings.address || settings.stateName}
-                  {settings.gstin ? ` · GSTIN: ${settings.gstin}` : ''} · {settings.financialYear}
+                  {settings.address || translateStateName(printLang, settings.stateName)}
+                  {settings.gstin ? ` · ${tr(printLang, 'GSTIN:', 'जीएसटी:')} ${settings.gstin}` : ''} ·{' '}
+                  {formatFinancialYear(printLang, settings.financialYear)}
                 </div>
               </div>
               <div className="text-right">
                 <div className="text-sm font-bold uppercase text-slate-900">
                   {format === 'rokad_panna'
-                    ? printLang === 'hi'
-                      ? 'रोकड़ पन्ना (ROKAD PANNA)'
-                      : 'ROKAD PANNA (CASH BOOK)'
+                    ? tr(printLang, 'ROKAD PANNA (CASH BOOK)', 'रोकड़ पन्ना')
                     : format === 'jama_bahi'
-                      ? printLang === 'hi'
-                        ? 'जमा बही (JAMA BAHI)'
-                        : 'JAMA BAHI (RECEIPTS REGISTER)'
+                      ? tr(printLang, 'JAMA BAHI (RECEIPTS REGISTER)', 'जमा बही')
                       : format === 'nakal_bahi'
-                        ? printLang === 'hi'
-                          ? 'नकल बही (NAKAL BAHI)'
-                          : 'NAKAL BAHI (DAY COPY)'
-                        : `DAY BOOK — ${daybookFilter.toUpperCase()} (ROKAD STYLE)`}
+                        ? tr(printLang, 'NAKAL BAHI (DAY COPY)', 'नकल बही')
+                        : `${tr(printLang, 'DAY BOOK', 'रोजनामचा')} — ${daybookFilterLabel}`}
                 </div>
                 <div className="text-xs font-mono text-slate-600">
                   {format === 'rokad_panna'
-                    ? `Date: ${formatDisplayDate(selectedDate)}`
-                    : `Printed: ${formatDisplayDate(todayISO())}`}
+                    ? `${tr(printLang, 'Date:', 'दिनांक:')} ${formatDisplayDate(selectedDate)}`
+                    : `${tr(printLang, 'Printed:', 'मुद्रण तिथि:')} ${formatDisplayDate(todayISO())}`}
                 </div>
               </div>
             </div>
@@ -332,27 +358,27 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
                   <div className="px-2.5 py-1.5 bg-[#ECFDF5] text-[#047857] font-bold border-b border-slate-800 flex justify-between">
                     <span>
                       {isWestern
-                        ? 'RECEIPTS (Debit Cash)'
-                        : printLang === 'hi'
-                          ? 'जमा (रोकड़ आवक)'
-                          : 'JAMA (जमा · Cash In)'}
+                        ? tr(printLang, 'RECEIPTS (Debit Cash)', 'आवक (नकद डेबिट)')
+                        : tr(printLang, 'JAMA (Cash In)', 'जमा (रोकड़ आवक)')}
                     </span>
-                    <span className="font-mono">Day In: {formatINR(cashDay.dayJamaCash)}</span>
+                    <span className="font-mono">
+                      {tr(printLang, 'Day In:', 'दिन आवक:')} {formatINR(cashDay.dayJamaCash)}
+                    </span>
                   </div>
                   <table className="w-full text-[11px] flex-1">
                     <thead>
                       <tr className="bg-slate-100 border-b border-slate-400">
-                        <th className="text-left px-2 py-1 border-r border-slate-300">Vch</th>
-                        <th className="text-left px-2 py-1 border-r border-slate-300">Account / Narration</th>
-                        <th className="text-right px-2 py-1 border-r border-slate-300">Kasar</th>
-                        <th className="text-right px-2 py-1">Amount ₹</th>
+                        <th className="text-left px-2 py-1 border-r border-slate-300">{tr(printLang, 'Vch', 'वाउचर')}</th>
+                        <th className="text-left px-2 py-1 border-r border-slate-300">{tr(printLang, 'Account / Narration', 'खाता / विवरण')}</th>
+                        <th className="text-right px-2 py-1 border-r border-slate-300">{tr(printLang, 'Kasar', 'कसर')}</th>
+                        <th className="text-right px-2 py-1">{tr(printLang, 'Amount ₹', 'राशि ₹')}</th>
                       </tr>
                     </thead>
                     <tbody>
                       <tr className="border-b border-slate-300 bg-slate-50 font-semibold">
-                        <td className="px-2 py-1.5 font-mono border-r border-slate-300">OPEN</td>
+                        <td className="px-2 py-1.5 font-mono border-r border-slate-300">{tr(printLang, 'OPEN', 'प्रारंभ')}</td>
                         <td colSpan={2} className="px-2 py-1.5 border-r border-slate-300">
-                          {printLang === 'hi' ? 'प्रारंभिक रोकड़ शेष' : 'Opening Cash Balance B/F'}
+                          {tr(printLang, 'Opening Cash Balance B/F', 'प्रारंभिक रोकड़ शेष')}
                         </td>
                         <td className="px-2 py-1.5 text-right font-mono tabular-nums">
                           {formatINR(cashDay.openingForDay, false)}
@@ -360,7 +386,9 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
                       </tr>
                       {dayJama.map((r) => (
                         <tr key={r.id} className="border-b border-slate-200">
-                          <td className="px-2 py-1.5 font-mono whitespace-nowrap border-r border-slate-200">{r.voucherNo || 'JV'}</td>
+                          <td className="px-2 py-1.5 font-mono whitespace-nowrap border-r border-slate-200">
+                            {r.voucherNo || tr(printLang, 'JV', 'जमा')}
+                          </td>
                           <td className="px-2 py-1.5 border-r border-slate-200">
                             <div className="font-medium">{printLang === 'hi' ? r.partyNameHi : r.partyName}</div>
                             {r.narration && <div className="text-[10px] text-slate-500">{r.narration}</div>}
@@ -376,7 +404,7 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
                     </tbody>
                   </table>
                   <div className="px-2.5 py-2 bg-[#ECFDF5] border-t-2 border-slate-800 font-bold flex justify-between text-xs text-[#047857]">
-                    <span>{printLang === 'hi' ? 'कुल जोड़ (Opening + जमा)' : 'Total (Opening + Jama)'}</span>
+                    <span>{tr(printLang, 'Total (Opening + Jama)', 'कुल जोड़ (प्रारंभिक + जमा)')}</span>
                     <span className="font-mono tabular-nums">{formatINR(rokadGrandBalance)}</span>
                   </div>
                 </div>
@@ -386,26 +414,28 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
                   <div className="px-2.5 py-1.5 bg-[#FEF2F2] text-[#B91C1C] font-bold border-b border-slate-800 flex justify-between">
                     <span>
                       {isWestern
-                        ? 'PAYMENTS (Credit Cash)'
-                        : printLang === 'hi'
-                          ? 'नाम (रोकड़ जावक)'
-                          : 'NAAM (नाम · Cash Out)'}
+                        ? tr(printLang, 'PAYMENTS (Credit Cash)', 'भुगतान (नकद क्रेडिट)')
+                        : tr(printLang, 'NAAM (Cash Out)', 'नाम (रोकड़ जावक)')}
                     </span>
-                    <span className="font-mono">Day Out: {formatINR(cashDay.dayNaamCash)}</span>
+                    <span className="font-mono">
+                      {tr(printLang, 'Day Out:', 'दिन जावक:')} {formatINR(cashDay.dayNaamCash)}
+                    </span>
                   </div>
                   <table className="w-full text-[11px] flex-1">
                     <thead>
                       <tr className="bg-slate-100 border-b border-slate-400">
-                        <th className="text-left px-2 py-1 border-r border-slate-300">Vch</th>
-                        <th className="text-left px-2 py-1 border-r border-slate-300">Account / Narration</th>
-                        <th className="text-right px-2 py-1 border-r border-slate-300">Exp/Diff</th>
-                        <th className="text-right px-2 py-1">Amount ₹</th>
+                        <th className="text-left px-2 py-1 border-r border-slate-300">{tr(printLang, 'Vch', 'वाउचर')}</th>
+                        <th className="text-left px-2 py-1 border-r border-slate-300">{tr(printLang, 'Account / Narration', 'खाता / विवरण')}</th>
+                        <th className="text-right px-2 py-1 border-r border-slate-300">{tr(printLang, 'Exp/Diff', 'खर्च/अंतर')}</th>
+                        <th className="text-right px-2 py-1">{tr(printLang, 'Amount ₹', 'राशि ₹')}</th>
                       </tr>
                     </thead>
                     <tbody>
                       {dayNaam.map((r) => (
                         <tr key={r.id} className="border-b border-slate-200">
-                          <td className="px-2 py-1.5 font-mono whitespace-nowrap border-r border-slate-200">{r.voucherNo || 'NV'}</td>
+                          <td className="px-2 py-1.5 font-mono whitespace-nowrap border-r border-slate-200">
+                            {r.voucherNo || tr(printLang, 'NV', 'नाम')}
+                          </td>
                           <td className="px-2 py-1.5 border-r border-slate-200">
                             <div className="font-medium">{printLang === 'hi' ? r.partyNameHi : r.partyName}</div>
                             {r.narration && <div className="text-[10px] text-slate-500">{r.narration}</div>}
@@ -419,9 +449,9 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
                         </tr>
                       ))}
                       <tr className="border-t border-slate-400 bg-slate-50 font-semibold">
-                        <td className="px-2 py-1.5 font-mono border-r border-slate-300">CLOSE</td>
+                        <td className="px-2 py-1.5 font-mono border-r border-slate-300">{tr(printLang, 'CLOSE', 'अंतिम')}</td>
                         <td colSpan={2} className="px-2 py-1.5 border-r border-slate-300">
-                          {printLang === 'hi' ? 'अंतिम रोकड़ शेष' : 'Closing Cash Balance C/F'}
+                          {tr(printLang, 'Closing Cash Balance C/F', 'अंतिम रोकड़ शेष')}
                         </td>
                         <td className="px-2 py-1.5 text-right font-mono tabular-nums">
                           {formatINR(cashDay.closingForDay, false)}
@@ -430,7 +460,7 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
                     </tbody>
                   </table>
                   <div className="px-2.5 py-2 bg-[#FEF2F2] border-t-2 border-slate-800 font-bold flex justify-between text-xs text-[#B91C1C]">
-                    <span>{printLang === 'hi' ? 'कुल जोड़ (नाम + Closing)' : 'Total (Naam + Closing)'}</span>
+                    <span>{tr(printLang, 'Total (Naam + Closing)', 'कुल जोड़ (नाम + अंतिम शेष)')}</span>
                     <span className="font-mono tabular-nums">{formatINR(rokadGrandBalance)}</span>
                   </div>
                 </div>
@@ -442,25 +472,27 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
               <table className="w-full text-xs border border-slate-800">
                 <thead>
                   <tr className="bg-[#ECFDF5] text-[#047857] border-b border-slate-800">
-                    <th className="text-left px-2 py-1.5 border-r border-slate-400">Date</th>
-                    <th className="text-left px-2 py-1.5 border-r border-slate-400">Vch #</th>
-                    <th className="text-left px-2 py-1.5 border-r border-slate-400">Party / Account</th>
-                    <th className="text-left px-2 py-1.5 border-r border-slate-400">Mode</th>
-                    <th className="text-right px-2 py-1.5 border-r border-slate-400">Kasar / Disc</th>
-                    <th className="text-right px-2 py-1.5 border-r border-slate-400">Interest</th>
-                    <th className="text-right px-2 py-1.5">Jama Amount ₹</th>
+                    <th className="text-left px-2 py-1.5 border-r border-slate-400">{tr(printLang, 'Date', 'तिथि')}</th>
+                    <th className="text-left px-2 py-1.5 border-r border-slate-400">{tr(printLang, 'Vch #', 'वाउचर क्र.')}</th>
+                    <th className="text-left px-2 py-1.5 border-r border-slate-400">{tr(printLang, 'Party / Account', 'पार्टी / खाता')}</th>
+                    <th className="text-left px-2 py-1.5 border-r border-slate-400">{tr(printLang, 'Mode', 'माध्यम')}</th>
+                    <th className="text-right px-2 py-1.5 border-r border-slate-400">{tr(printLang, 'Kasar / Disc', 'कसर / छूट')}</th>
+                    <th className="text-right px-2 py-1.5 border-r border-slate-400">{tr(printLang, 'Interest', 'ब्याज')}</th>
+                    <th className="text-right px-2 py-1.5">{tr(printLang, 'Jama Amount ₹', 'जमा राशि ₹')}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {allJamaEntries.map((r) => (
                     <tr key={r.id} className="border-b border-slate-200">
                       <td className="px-2 py-1.5 font-mono border-r border-slate-200">{formatDisplayDate(r.date)}</td>
-                      <td className="px-2 py-1.5 font-mono border-r border-slate-200">{r.voucherNo || 'JV'}</td>
+                      <td className="px-2 py-1.5 font-mono border-r border-slate-200">{r.voucherNo || tr(printLang, 'JV', 'जमा')}</td>
                       <td className="px-2 py-1.5 border-r border-slate-200">
                         <div className="font-medium">{printLang === 'hi' ? r.partyNameHi : r.partyName}</div>
                         {r.narration && <div className="text-[10px] text-slate-500">{r.narration}</div>}
                       </td>
-                      <td className="px-2 py-1.5 uppercase font-mono border-r border-slate-200">{r.paymentChannel}</td>
+                      <td className="px-2 py-1.5 uppercase font-mono border-r border-slate-200">
+                        {translatePaymentMode(printLang, r.paymentChannel)}
+                      </td>
                       <td className="px-2 py-1.5 text-right font-mono tabular-nums border-r border-slate-200">
                         {formatINR(r.discountAmount, false)}
                       </td>
@@ -475,13 +507,17 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
                   {allJamaEntries.length === 0 && (
                     <tr>
                       <td colSpan={7} className="px-3 py-6 text-center text-slate-500">
-                        No Jama (Receipt) entries recorded yet.
+                        {tr(printLang, 'No Jama (Receipt) entries recorded yet.', 'अभी तक कोई जमा प्रविष्टि दर्ज नहीं है।')}
                       </td>
                     </tr>
                   )}
                   <tr className="bg-slate-100 font-bold border-t-2 border-slate-800">
                     <td colSpan={4} className="px-2 py-2 border-r border-slate-400">
-                      TOTAL JAMA BAHI ({allJamaEntries.length} Receipts)
+                      {tr(
+                        printLang,
+                        `TOTAL JAMA BAHI (${allJamaEntries.length} Receipts)`,
+                        `कुल जमा बही (${allJamaEntries.length} रसीदें)`
+                      )}
                     </td>
                     <td className="px-2 py-2 text-right font-mono tabular-nums border-r border-slate-400">
                       {formatINR(allJamaEntries.reduce((s, r) => s + r.discountAmount, 0), false)}
@@ -502,13 +538,13 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
               <table className="w-full text-xs border border-slate-800">
                 <thead>
                   <tr className="bg-slate-100 border-b border-slate-800">
-                    <th className="text-left px-2 py-1.5 border-r border-slate-400">Date</th>
-                    <th className="text-left px-2 py-1.5 border-r border-slate-400">Vch #</th>
-                    <th className="text-left px-2 py-1.5 border-r border-slate-400">Book</th>
-                    <th className="text-left px-2 py-1.5 border-r border-slate-400">Party & Particulars</th>
-                    <th className="text-right px-2 py-1.5 border-r border-slate-400">Taxable</th>
-                    <th className="text-right px-2 py-1.5 border-r border-slate-400">GST</th>
-                    <th className="text-right px-2 py-1.5">Total ₹</th>
+                    <th className="text-left px-2 py-1.5 border-r border-slate-400">{tr(printLang, 'Date', 'तिथि')}</th>
+                    <th className="text-left px-2 py-1.5 border-r border-slate-400">{tr(printLang, 'Vch #', 'वाउचर क्र.')}</th>
+                    <th className="text-left px-2 py-1.5 border-r border-slate-400">{tr(printLang, 'Book', 'बही')}</th>
+                    <th className="text-left px-2 py-1.5 border-r border-slate-400">{tr(printLang, 'Party & Particulars', 'पार्टी व विवरण')}</th>
+                    <th className="text-right px-2 py-1.5 border-r border-slate-400">{tr(printLang, 'Taxable', 'कर-योग्य')}</th>
+                    <th className="text-right px-2 py-1.5 border-r border-slate-400">{tr(printLang, 'GST', 'जीएसटी')}</th>
+                    <th className="text-right px-2 py-1.5">{tr(printLang, 'Total ₹', 'कुल ₹')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -535,7 +571,7 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
                   {nakalRows.length === 0 && (
                     <tr>
                       <td colSpan={7} className="px-3 py-6 text-center text-slate-500">
-                        No transactions recorded yet for Nakal Bahi.
+                        {tr(printLang, 'No transactions recorded yet for Nakal Bahi.', 'नकल बही के लिए अभी तक कोई प्रविष्टि दर्ज नहीं है।')}
                       </td>
                     </tr>
                   )}
@@ -548,7 +584,7 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
               <div className="grid grid-cols-2 border border-slate-800 divide-x divide-slate-800 text-xs">
                 <div>
                   <div className="px-2.5 py-1.5 bg-[#ECFDF5] text-[#047857] font-bold border-b border-slate-800 flex justify-between">
-                    <span>JAMA / SALES / RECEIPTS</span>
+                    <span>{tr(printLang, 'JAMA / SALES / RECEIPTS', 'जमा / बिक्री / आवक')}</span>
                     <span className="font-mono">{formatINR(daybookTwoSided.leftTotal)}</span>
                   </div>
                   <table className="w-full text-[11px]">
@@ -570,7 +606,7 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
                       {daybookTwoSided.leftJama.length === 0 && (
                         <tr>
                           <td colSpan={3} className="px-2 py-4 text-center text-slate-400">
-                            No entries
+                            {tr(printLang, 'No entries', 'कोई प्रविष्टि नहीं')}
                           </td>
                         </tr>
                       )}
@@ -579,7 +615,7 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
                 </div>
                 <div>
                   <div className="px-2.5 py-1.5 bg-[#FEF2F2] text-[#B91C1C] font-bold border-b border-slate-800 flex justify-between">
-                    <span>NAAM / PURCHASES / PAYMENTS</span>
+                    <span>{tr(printLang, 'NAAM / PURCHASES / PAYMENTS', 'नाम / खरीद / भुगतान')}</span>
                     <span className="font-mono">{formatINR(daybookTwoSided.rightTotal)}</span>
                   </div>
                   <table className="w-full text-[11px]">
@@ -601,7 +637,7 @@ export const BahiPrintModal: React.FC<BahiPrintModalProps> = ({
                       {daybookTwoSided.rightNaam.length === 0 && (
                         <tr>
                           <td colSpan={3} className="px-2 py-4 text-center text-slate-400">
-                            No entries
+                            {tr(printLang, 'No entries', 'कोई प्रविष्टि नहीं')}
                           </td>
                         </tr>
                       )}

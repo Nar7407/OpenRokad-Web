@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type {
   CompanySettings,
+  Language,
   ShopInviteCode,
   ShopMemberPermissions,
   ShopMembership,
@@ -30,8 +31,10 @@ import {
   updateShopMemberPermissions,
 } from '../services/supabaseAuth';
 import type { AutoSyncController } from '../hooks/useAutoSync';
+import { tr, translateFirmName } from '../i18n/translations';
 
 interface StaffAccessPanelProps {
+  lang: Language;
   settings: CompanySettings;
   shopRole: ShopRole;
   permissions: ShopMemberPermissions;
@@ -44,16 +47,18 @@ const PERMISSION_COLUMNS: Array<{
     ShopMemberPermissions,
     'canEditBills' | 'canDeleteBills' | 'canGiveDiscount' | 'canViewGST' | 'canViewProfit'
   >;
-  label: string;
+  en: string;
+  hi: string;
 }> = [
-  { key: 'canEditBills', label: 'Edit Bills' },
-  { key: 'canDeleteBills', label: 'Delete Bills' },
-  { key: 'canGiveDiscount', label: 'Give Disc.' },
-  { key: 'canViewGST', label: 'View GST' },
-  { key: 'canViewProfit', label: 'View Profit' },
+  { key: 'canEditBills', en: 'Edit Bills', hi: 'बिल संपादन' },
+  { key: 'canDeleteBills', en: 'Delete Bills', hi: 'बिल हटाना' },
+  { key: 'canGiveDiscount', en: 'Give Disc.', hi: 'छूट देना' },
+  { key: 'canViewGST', en: 'View GST', hi: 'जीएसटी देखें' },
+  { key: 'canViewProfit', en: 'View Profit', hi: 'लाभ देखें' },
 ];
 
 export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
+  lang,
   settings,
   shopRole,
   permissions,
@@ -70,12 +75,14 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
   const isOwner = shopRole === 'OWNER' || permissions.canManageStaff;
   const canViewStaff = isOwner || shopRole === 'MANAGER' || permissions.canViewStaff;
   const activeShopId = autoSync.membership?.shop_id;
-  const activeShopName = autoSync.membership?.shop_name || settings.firmName;
+  const activeShopName = autoSync.membership?.shop_name || translateFirmName(lang, settings.firmName, settings.firmNameHi);
+
+  const roleLabel = (role: ShopRole) => (lang === 'hi' ? SHOP_ROLE_LABELS[role].hi : SHOP_ROLE_LABELS[role].en);
 
   const handleGenerateCode = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isOwner) {
-      onNotify('Only the Shop Owner can generate invite codes.');
+      onNotify(tr(lang, 'Only the Shop Owner can generate invite codes.', 'केवल दुकान मालिक ही आमंत्रण कोड बना सकते हैं।'));
       return;
     }
     setGenerating(true);
@@ -89,12 +96,18 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
       });
       setCounterLabel('');
       onNotify(
-        `Generated 6-char ${SHOP_ROLE_LABELS[created.role].en} invite code: ${created.code} (${
-          created.single_use ? 'Single-Use' : 'Multi-Use'
-        }).`
+        tr(
+          lang,
+          `Generated 6-char ${roleLabel(created.role)} invite code: ${created.code} (${created.single_use ? 'Single-Use' : 'Multi-Use'}).`,
+          `${roleLabel(created.role)} के लिए 6-अक्षरी आमंत्रण कोड बनाया गया: ${created.code} (${created.single_use ? 'एक बार उपयोग' : 'अनेक बार उपयोग'})।`
+        )
       );
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Unable to generate invite code.');
+      onNotify(
+        err instanceof Error
+          ? err.message
+          : tr(lang, 'Unable to generate invite code.', 'आमंत्रण कोड बनाने में असमर्थ।')
+      );
     } finally {
       setGenerating(false);
     }
@@ -105,9 +118,9 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
       await navigator.clipboard.writeText(inv.code);
       setCopiedId(inv.id);
       setTimeout(() => setCopiedId(null), 1800);
-      onNotify(`Copied invite code ${inv.code} to clipboard.`);
+      onNotify(tr(lang, `Copied invite code ${inv.code} to clipboard.`, `आमंत्रण कोड ${inv.code} क्लिपबोर्ड पर कॉपी हो गया।`));
     } catch {
-      onNotify(`Invite code: ${inv.code}`);
+      onNotify(tr(lang, `Invite code: ${inv.code}`, `आमंत्रण कोड: ${inv.code}`));
     }
   };
 
@@ -124,9 +137,9 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
   const handleRevokeCode = async (inv: ShopInviteCode) => {
     try {
       await revokeShopInviteCode(inv);
-      onNotify(`Invite code ${inv.code} revoked.`);
+      onNotify(tr(lang, `Invite code ${inv.code} revoked.`, `आमंत्रण कोड ${inv.code} रद्द किया गया।`));
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to revoke code.');
+      onNotify(err instanceof Error ? err.message : tr(lang, 'Failed to revoke code.', 'कोड रद्द करने में विफल।'));
     }
   };
 
@@ -136,18 +149,24 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
   ) => {
     if (!isOwner) return;
     if (member.role === 'OWNER') {
-      onNotify('Owner retains full permissions.');
+      onNotify(tr(lang, 'Owner retains full permissions.', 'मालिक के पास सदैव सभी अधिकार रहते हैं।'));
       return;
     }
     setBusyMemberId(member.member_id);
     try {
       const nextVal = !member.permissions[key];
       await updateShopMemberPermissions(member, { [key]: nextVal });
+      const colInfo = PERMISSION_COLUMNS.find((c) => c.key === key);
+      const colName = colInfo ? (lang === 'hi' ? colInfo.hi : colInfo.en) : String(key);
       onNotify(
-        `Updated ${member.display_name || member.email}: ${key} ${nextVal ? 'ENABLED' : 'DISABLED'}.`
+        tr(
+          lang,
+          `Updated ${member.display_name || member.email}: ${colName} ${nextVal ? 'ENABLED' : 'DISABLED'}.`,
+          `${member.display_name || member.email} के लिए ${colName} ${nextVal ? 'सक्रिय' : 'बंद'} किया गया।`
+        )
       );
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Could not update permission.');
+      onNotify(err instanceof Error ? err.message : tr(lang, 'Could not update permission.', 'अधिकार अपडेट नहीं हो सका।'));
     } finally {
       setBusyMemberId(null);
     }
@@ -161,11 +180,11 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
       await setShopMemberActive(member, nextActive);
       onNotify(
         nextActive
-          ? `Restored shop access for ${member.email}.`
-          : `Revoked shop access immediately for ${member.email}.`
+          ? tr(lang, `Restored shop access for ${member.email}.`, `${member.email} की दुकान पहुँच पुनः बहाल की गई।`)
+          : tr(lang, `Revoked shop access immediately for ${member.email}.`, `${member.email} की दुकान पहुँच तुरंत रद्द की गई।`)
       );
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Could not update staff access.');
+      onNotify(err instanceof Error ? err.message : tr(lang, 'Could not update staff access.', 'कर्मचारी पहुँच अपडेट नहीं हो सकी।'));
     } finally {
       setBusyMemberId(null);
     }
@@ -177,7 +196,13 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#CBD5E1] pb-2">
         <div className="flex items-center gap-2 text-xs font-bold uppercase text-slate-900">
           <Users className="w-4 h-4 text-[#047857]" />
-          <span>Staff &amp; Counter Access — Unlimited Invite Codes &amp; Live Permissions</span>
+          <span>
+            {tr(
+              lang,
+              'Staff & Counter Access — Unlimited Invite Codes & Live Permissions',
+              'कर्मचारी व काउंटर पहुँच — असीमित आमंत्रण कोड व लाइव अधिकार'
+            )}
+          </span>
         </div>
         <div className="flex items-center gap-1.5">
           <button
@@ -186,16 +211,16 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
             className="h-[28px] px-2.5 rounded border border-[#CBD5E1] bg-slate-50 hover:bg-slate-100 text-slate-800 text-[11px] font-semibold inline-flex items-center gap-1"
           >
             <Store className="w-3.5 h-3.5 text-[#D97706]" />
-            <span>Create / Join Shop</span>
+            <span>{tr(lang, 'Create / Join Shop', 'दुकान बनाएँ / जुड़ें')}</span>
           </button>
           <button
             type="button"
             onClick={() => void autoSync.refreshShopTeam()}
             className="h-[28px] px-2 rounded border border-[#CBD5E1] bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold inline-flex items-center gap-1"
-            title="Refresh staff list & invite codes"
+            title={tr(lang, 'Refresh staff list & invite codes', 'कर्मचारी सूची व आमंत्रण कोड ताज़ा करें')}
           >
             <RefreshCw className="w-3 h-3" />
-            <span>Refresh</span>
+            <span>{tr(lang, 'Refresh', 'ताज़ा करें')}</span>
           </button>
         </div>
       </div>
@@ -206,18 +231,26 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-[#047857]" />
             <span>
-              Your Role: <strong>{SHOP_ROLE_LABELS[shopRole].en}</strong>
+              {tr(lang, 'Your Role:', 'आपकी भूमिका:')} <strong>{roleLabel(shopRole)}</strong>
               {autoSync.membership?.device_prefix && (
                 <span className="ml-2 font-mono text-[11px] px-1.5 py-0.5 rounded bg-white border border-[#CBD5E1]">
-                  Prefix: {autoSync.membership.device_prefix}
+                  {tr(lang, 'Prefix:', 'उपसर्ग:')} {autoSync.membership.device_prefix}
                 </span>
               )}
             </span>
           </div>
           <span className="text-[11px] text-slate-500">
             {canViewStaff
-              ? 'Manager view: You can inspect the staff roster. Only Owner can generate invite codes or revoke access.'
-              : 'Permissions are controlled live by your Shop Owner.'}
+              ? tr(
+                  lang,
+                  'Manager view: You can inspect the staff roster. Only Owner can generate invite codes or revoke access.',
+                  'प्रबंधक दृश्य: आप कर्मचारी सूची देख सकते हैं। केवल मालिक ही आमंत्रण कोड बना या पहुँच रद्द कर सकते हैं।'
+                )
+              : tr(
+                  lang,
+                  'Permissions are controlled live by your Shop Owner.',
+                  'अधिकार आपके दुकान मालिक द्वारा लाइव नियंत्रित किए जाते हैं।'
+                )}
           </span>
         </div>
       )}
@@ -234,7 +267,7 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
                 htmlFor="invite-role-select"
                 className="block text-[10.5px] font-bold uppercase text-slate-600 mb-1"
               >
-                Staff Role
+                {tr(lang, 'Staff Role', 'कर्मचारी भूमिका')}
               </label>
               <select
                 id="invite-role-select"
@@ -242,9 +275,15 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
                 onChange={(e) => setInviteRole(e.target.value as Exclude<ShopRole, 'OWNER'>)}
                 className="w-full h-[34px] px-2 text-xs bg-white border border-[#CBD5E1] rounded font-medium"
               >
-                <option value="COUNTER_OPERATOR">Counter Operator (POS &amp; Cash)</option>
-                <option value="ACCOUNTANT">Accountant (Full Books &amp; GST)</option>
-                <option value="MANAGER">Manager (Bills, Stock &amp; Parties)</option>
+                <option value="COUNTER_OPERATOR">
+                  {tr(lang, 'Counter Operator (POS & Cash)', 'काउंटर ऑपरेटर (बिलिंग व रोकड़)')}
+                </option>
+                <option value="ACCOUNTANT">
+                  {tr(lang, 'Accountant (Full Books & GST)', 'मुनीम (पूर्ण बही व जीएसटी)')}
+                </option>
+                <option value="MANAGER">
+                  {tr(lang, 'Manager (Bills, Stock & Parties)', 'प्रबंधक (बिल, स्टॉक व पार्टी)')}
+                </option>
               </select>
             </div>
 
@@ -253,7 +292,7 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
                 htmlFor="invite-usage-select"
                 className="block text-[10.5px] font-bold uppercase text-slate-600 mb-1"
               >
-                Code Type
+                {tr(lang, 'Code Type', 'कोड प्रकार')}
               </label>
               <select
                 id="invite-usage-select"
@@ -261,8 +300,12 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
                 onChange={(e) => setSingleUse(e.target.value === 'single')}
                 className="w-full h-[34px] px-2 text-xs bg-white border border-[#CBD5E1] rounded font-medium"
               >
-                <option value="single">Single-Use (1 Staff)</option>
-                <option value="multi">Multi-Use (Multiple Counters)</option>
+                <option value="single">
+                  {tr(lang, 'Single-Use (1 Staff)', 'एकल उपयोग (1 कर्मचारी)')}
+                </option>
+                <option value="multi">
+                  {tr(lang, 'Multi-Use (Multiple Counters)', 'बहु-उपयोग (अनेक काउंटर)')}
+                </option>
               </select>
             </div>
 
@@ -271,7 +314,7 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
                 htmlFor="invite-label-input"
                 className="block text-[10.5px] font-bold uppercase text-slate-600 mb-1"
               >
-                Counter / Desk Note (Optional)
+                {tr(lang, 'Counter / Desk Note (Optional)', 'काउंटर / डेस्क टिप्पणी (वैकल्पिक)')}
               </label>
               <input
                 id="invite-label-input"
@@ -279,7 +322,7 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
                 maxLength={50}
                 value={counterLabel}
                 onChange={(e) => setCounterLabel(e.target.value)}
-                placeholder="e.g. Counter 1 / CA Desk"
+                placeholder={tr(lang, 'e.g. Counter 1 / CA Desk', 'जैसे: काउंटर 1 / सीए डेस्क')}
                 className="w-full h-[34px] px-2 text-xs bg-white border border-[#CBD5E1] rounded"
               />
             </div>
@@ -291,7 +334,11 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
                 className="w-full h-[34px] px-3 rounded bg-[#0F172A] hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
               >
                 <Plus className="w-3.5 h-3.5 text-amber-400" />
-                <span>{generating ? 'Generating...' : 'Generate 6-Char Code'}</span>
+                <span>
+                  {generating
+                    ? tr(lang, 'Generating...', 'बन रहा है...')
+                    : tr(lang, 'Generate 6-Char Code', '6-अक्षरी कोड बनाएँ')}
+                </span>
               </button>
             </div>
           </form>
@@ -302,11 +349,21 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
               <table className="w-full text-xs">
                 <thead>
                   <tr className="bg-slate-100 border-b border-[#CBD5E1] h-[30px] text-[10.5px] uppercase text-slate-600">
-                    <th className="text-left px-2.5 border-r border-[#CBD5E1]">Invite Code</th>
-                    <th className="text-left px-2.5 border-r border-[#CBD5E1]">Role &amp; Label</th>
-                    <th className="text-center px-2 border-r border-[#CBD5E1]">Usage</th>
-                    <th className="text-center px-2 border-r border-[#CBD5E1]">Status</th>
-                    <th className="text-right px-2.5">Share / Action</th>
+                    <th className="text-left px-2.5 border-r border-[#CBD5E1]">
+                      {tr(lang, 'Invite Code', 'आमंत्रण कोड')}
+                    </th>
+                    <th className="text-left px-2.5 border-r border-[#CBD5E1]">
+                      {tr(lang, 'Role & Label', 'भूमिका व विवरण')}
+                    </th>
+                    <th className="text-center px-2 border-r border-[#CBD5E1]">
+                      {tr(lang, 'Usage', 'उपयोग')}
+                    </th>
+                    <th className="text-center px-2 border-r border-[#CBD5E1]">
+                      {tr(lang, 'Status', 'स्थिति')}
+                    </th>
+                    <th className="text-right px-2.5">
+                      {tr(lang, 'Share / Action', 'साझा / कार्रवाई')}
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
@@ -325,14 +382,15 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
                       </td>
                       <td className="px-2.5 border-r border-[#CBD5E1]">
                         <span className="font-semibold text-slate-900">
-                          {SHOP_ROLE_LABELS[inv.role]?.en ?? inv.role}
+                          {roleLabel(inv.role)}
                         </span>
                         {inv.label && (
                           <span className="ml-1.5 text-[11px] text-slate-500">· {inv.label}</span>
                         )}
                       </td>
                       <td className="px-2 text-center font-mono text-[11px] border-r border-[#CBD5E1]">
-                        {inv.used_count} used · {inv.single_use ? 'Single' : 'Multi'}
+                        {inv.used_count} {tr(lang, 'used', 'उपयोग')} ·{' '}
+                        {inv.single_use ? tr(lang, 'Single', 'एकल') : tr(lang, 'Multi', 'बहु')}
                       </td>
                       <td className="px-2 text-center border-r border-[#CBD5E1]">
                         <span
@@ -342,7 +400,9 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
                               : 'bg-slate-200 text-slate-600'
                           }`}
                         >
-                          {inv.is_active ? 'ACTIVE' : 'USED / REVOKED'}
+                          {inv.is_active
+                            ? tr(lang, 'ACTIVE', 'सक्रिय')
+                            : tr(lang, 'USED / REVOKED', 'प्रयुक्त / रद्द')}
                         </span>
                       </td>
                       <td className="px-2.5 text-right">
@@ -351,23 +411,27 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
                             type="button"
                             onClick={() => void handleCopyCode(inv)}
                             className="h-[26px] px-2 rounded border border-[#CBD5E1] bg-white hover:bg-slate-100 text-[11px] font-semibold inline-flex items-center gap-1"
-                            title="Copy 6-character code"
+                            title={tr(lang, 'Copy 6-character code', '6-अक्षरी कोड कॉपी करें')}
                           >
                             {copiedId === inv.id ? (
                               <Check className="w-3 h-3 text-[#047857]" />
                             ) : (
                               <Copy className="w-3 h-3" />
                             )}
-                            <span>{copiedId === inv.id ? 'Copied' : 'Copy'}</span>
+                            <span>
+                              {copiedId === inv.id
+                                ? tr(lang, 'Copied', 'कॉपी हुआ')
+                                : tr(lang, 'Copy', 'कॉपी')}
+                            </span>
                           </button>
                           <button
                             type="button"
                             onClick={() => handleShareWhatsApp(inv)}
                             className="h-[26px] px-2 rounded bg-[#047857] hover:bg-emerald-800 text-white text-[11px] font-semibold inline-flex items-center gap-1"
-                            title="Share Invite Code on WhatsApp"
+                            title={tr(lang, 'Share Invite Code on WhatsApp', 'व्हाट्सएप पर आमंत्रण कोड भेजें')}
                           >
                             <MessageCircle className="w-3 h-3" />
-                            <span>WhatsApp</span>
+                            <span>{tr(lang, 'WhatsApp', 'व्हाट्सएप')}</span>
                           </button>
                           {inv.is_active && (
                             <button
@@ -375,7 +439,7 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
                               onClick={() => void handleRevokeCode(inv)}
                               className="h-[26px] px-2 rounded border border-red-200 bg-[#FEF2F2] hover:bg-red-100 text-[#B91C1C] text-[11px] font-semibold"
                             >
-                              Revoke
+                              {tr(lang, 'Revoke', 'रद्द करें')}
                             </button>
                           )}
                         </div>
@@ -393,11 +457,25 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
       {canViewStaff && (
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-[11px] font-bold uppercase text-slate-600">
-            <span>Connected Shop Staff ({autoSync.shopMembers.length})</span>
+            <span>
+              {tr(
+                lang,
+                `Connected Shop Staff (${autoSync.shopMembers.length})`,
+                `जुड़े हुए दुकान कर्मचारी (${autoSync.shopMembers.length})`
+              )}
+            </span>
             <span className="font-normal normal-case text-slate-500">
               {autoSync.isSupabaseConfigured
-                ? 'Live permission changes push instantaneously via Supabase Realtime'
-                : 'Local offline staff roster (syncs automatically when Supabase env vars are configured)'}
+                ? tr(
+                    lang,
+                    'Live permission changes push instantaneously via Realtime Sync',
+                    'अधिकारों में बदलाव तुरंत रियलटाइम सिंक से लागू होते हैं'
+                  )
+                : tr(
+                    lang,
+                    'Local offline staff roster (syncs automatically once cloud is configured)',
+                    'स्थानीय ऑफ़लाइन कर्मचारी सूची (क्लाउड जुड़ते ही स्वतः सिंक होगी)'
+                  )}
             </span>
           </div>
 
@@ -405,14 +483,20 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
             <table className="w-full text-xs">
               <thead>
                 <tr className="bg-slate-100 border-b border-[#CBD5E1] h-[32px] text-[10.5px] uppercase text-slate-600">
-                  <th className="text-left px-2.5 border-r border-[#CBD5E1]">Staff / @gmail.com</th>
-                  <th className="text-center px-2 border-r border-[#CBD5E1]">Role &amp; Prefix</th>
+                  <th className="text-left px-2.5 border-r border-[#CBD5E1]">
+                    {tr(lang, 'Staff / Email', 'कर्मचारी / ईमेल')}
+                  </th>
+                  <th className="text-center px-2 border-r border-[#CBD5E1]">
+                    {tr(lang, 'Role & Prefix', 'भूमिका व उपसर्ग')}
+                  </th>
                   {PERMISSION_COLUMNS.map((col) => (
                     <th key={col.key} className="text-center px-2 border-r border-[#CBD5E1]">
-                      {col.label}
+                      {lang === 'hi' ? col.hi : col.en}
                     </th>
                   ))}
-                  {isOwner && <th className="text-center px-2">Access</th>}
+                  {isOwner && (
+                    <th className="text-center px-2">{tr(lang, 'Access', 'पहुँच')}</th>
+                  )}
                 </tr>
               </thead>
               <tbody>
@@ -422,7 +506,11 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
                       colSpan={isOwner ? 8 : 7}
                       className="px-3 py-4 text-center text-slate-500 text-xs"
                     >
-                      No staff members joined yet. Generate a 6-character invite code above and share it on WhatsApp so staff can sign in with their personal @gmail.com account.
+                      {tr(
+                        lang,
+                        'No staff members joined yet. Generate a 6-character invite code above and share it on WhatsApp so staff can sign in with their personal Google account.',
+                        'अभी तक कोई कर्मचारी नहीं जुड़ा है। ऊपर 6-अक्षरी आमंत्रण कोड बनाएँ और व्हाट्सएप पर साझा करें ताकि कर्मचारी अपने व्यक्तिगत गूगल खाते से जुड़ सकें।'
+                      )}
                     </td>
                   </tr>
                 ) : (
@@ -444,7 +532,7 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
                         </td>
                         <td className="px-2 text-center border-r border-[#CBD5E1]">
                           <div className="font-semibold text-[11px] text-slate-800">
-                            {SHOP_ROLE_LABELS[member.role]?.en ?? member.role}
+                            {roleLabel(member.role)}
                           </div>
                           <div className="font-mono text-[10px] text-slate-500">
                             {member.device_prefix}
@@ -452,6 +540,7 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
                         </td>
                         {PERMISSION_COLUMNS.map((col) => {
                           const enabled = Boolean(member.permissions?.[col.key]);
+                          const colLbl = lang === 'hi' ? col.hi : col.en;
                           return (
                             <td
                               key={col.key}
@@ -459,7 +548,7 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
                             >
                               <input
                                 type="checkbox"
-                                aria-label={`${col.label} for ${member.email}`}
+                                aria-label={`${colLbl} - ${member.email}`}
                                 checked={enabled}
                                 disabled={!isOwner || isMemberOwner || !member.is_active || isBusy}
                                 onChange={() => void handleTogglePermission(member, col.key)}
@@ -472,7 +561,7 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
                           <td className="px-2 text-center">
                             {isMemberOwner ? (
                               <span className="px-2 py-0.5 rounded bg-[#ECFDF5] text-[#047857] font-bold text-[10px]">
-                                OWNER
+                                {tr(lang, 'OWNER', 'मालिक')}
                               </span>
                             ) : (
                               <button
@@ -488,12 +577,12 @@ export const StaffAccessPanel: React.FC<StaffAccessPanelProps> = ({
                                 {member.is_active ? (
                                   <>
                                     <Ban className="w-3 h-3" />
-                                    <span>Revoke Access</span>
+                                    <span>{tr(lang, 'Revoke Access', 'पहुँच रद्द करें')}</span>
                                   </>
                                 ) : (
                                   <>
                                     <UserCheck className="w-3 h-3" />
-                                    <span>Restore</span>
+                                    <span>{tr(lang, 'Restore', 'बहाल करें')}</span>
                                   </>
                                 )}
                               </button>

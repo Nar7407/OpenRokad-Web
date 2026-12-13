@@ -82,7 +82,8 @@ export interface SyncEnvelope<T = Record<string, unknown>> {
   actor_role?: ShopRole;
   is_deleted: boolean;
   payload: T;
-  sync_status?: 'pending' | 'synced';
+  sync_status?: 'pending' | 'synced' | 'failed';
+  last_error?: string;
 }
 
 /**
@@ -101,7 +102,8 @@ export interface SyncOutboxRecord<T = Record<string, unknown>> {
   actor_role?: ShopRole;
   is_deleted: boolean;
   payload: T;
-  sync_status: 'pending' | 'synced';
+  sync_status: 'pending' | 'synced' | 'failed';
+  last_error?: string;
 }
 
 /**
@@ -217,6 +219,8 @@ export interface TaxSlab {
   gstPercent: number;
 }
 
+export type FootwearGroup = 'Gents' | 'Ladies' | 'Kids' | 'General';
+
 export interface InventoryItem {
   id: string;
   name: string;
@@ -245,6 +249,14 @@ export interface InventoryItem {
   trackSerials?: boolean; // IMEI / Serial No. tracking per unit
   isServiceItem?: boolean; // Labour / Transport / Service item (skips stock deduction)
   isFixedAsset?: boolean; // Capital asset (routes to Fixed Assets A/c instead of Trading Stock)
+  // Additive Footwear Retail & Wholesale fields (all optional so general items remain unchanged)
+  brand?: string;
+  articleNo?: string;
+  color?: string;
+  footwearGroup?: FootwearGroup;
+  sizeStock?: Record<string, number>; // UK/IND size ("1".."13") -> available Pairs
+  pairsPerCarton?: number; // e.g. 12 or 24 pairs per box/petti
+  footwearGstSlab?: boolean; // Auto 5% <= ₹1000/pair, 18% > ₹1000/pair
   reorderLevel: number;
   openingStock: number;
   godownStock: Record<string, number>;
@@ -284,6 +296,10 @@ export interface InvoiceLine {
   batchNo?: string;
   serialNumbers?: string[]; // IMEI / Serial Nos billed on this line
   variantLabel?: string;
+  footwearSize?: string; // Selected UK/IND size for single-size sale or exchange
+  sizeBreakdown?: Record<string, number>; // Size -> Pairs map for Carton/Set-Run purchase
+  cartonCount?: number;
+  sizeRatioExpr?: string;
   isServiceItem?: boolean;
   isFixedAsset?: boolean;
   isReturn: boolean;
@@ -373,6 +389,11 @@ export interface HoldBillRow {
   itemId: string;
   godownId: string;
   variantLabel: string;
+  footwearSize?: string;
+  sizeBreakdown?: Record<string, number>;
+  cartonCount?: number;
+  sizeRatioExpr?: string;
+  overrideGstPercent?: number;
   serialNumbers?: string[];
   isReturn: boolean;
   qtyInput: string;
@@ -521,6 +542,7 @@ export interface ProductionRun {
 
 /** Auto Salary & Wages Engine */
 export type WageBasis = 'monthly' | 'daily' | 'hourly' | 'shift';
+export type HajriStatus = 'P' | 'H' | 'A'; // Present, Half-Day, Absent
 
 export interface Employee {
   id: string;
@@ -531,6 +553,7 @@ export interface Employee {
   baseRate: number; // Per month / day / hour / shift
   overtimeHourlyRate: number;
   openingAdvance: number;
+  attendance?: Record<string, HajriStatus>; // YYYY-MM-DD -> 'P' | 'H' | 'A'
   is_deleted?: boolean;
   updated_at: number;
 }

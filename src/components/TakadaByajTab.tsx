@@ -23,7 +23,13 @@ import {
   type TakadaByajPartyReport,
 } from '../utils/takadaByajEngine';
 import { postByajDebitVoucher } from '../db/database';
-import { formatDisplayDate, formatINR, todayISO } from '../i18n/translations';
+import {
+  formatDisplayDate,
+  formatINR,
+  todayISO,
+  tr,
+  translateFirmName,
+} from '../i18n/translations';
 import { buildUpiPaymentUri, buildWhatsAppShareUrl } from '../utils/keyboardNav';
 import { round2 } from '../engine/talpati';
 
@@ -118,15 +124,36 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
     setExpandedPartyIds((prev) => ({ ...prev, [partyId]: !prev[partyId] }));
   }
 
+  function billKindLabel(kind: string): string {
+    if (lang !== 'hi') return kind;
+    if (kind === 'BYAJ_DEBIT') return 'ब्याज नामे';
+    if (kind === 'OPENING') return 'प्रारंभिक';
+    if (kind === 'SALE') return 'बिक्री';
+    return kind;
+  }
+
   async function handlePostByaj(row: TakadaByajPartyReport) {
     setErrorMsg('');
     setFeedback('');
+    const displayParty = lang === 'hi' ? row.party.nameHi || row.party.name : row.party.name;
     if (!canPostByaj) {
-      setErrorMsg('Only Shop Owner or Accountant can post Byaj (Interest) debit vouchers.');
+      setErrorMsg(
+        tr(
+          lang,
+          'Only Shop Owner or Accountant can post Byaj (Interest) debit vouchers.',
+          'केवल दुकान मालिक या मुनीम ही ब्याज नामे वाउचर दर्ज कर सकते हैं।'
+        )
+      );
       return;
     }
     if (row.calculatedByaj <= 0) {
-      setErrorMsg(`Calculated Byaj for ${row.party.name} is ₹0.00.`);
+      setErrorMsg(
+        tr(
+          lang,
+          `Calculated Byaj for ${row.party.name} is ₹0.00.`,
+          `${displayParty} के लिए गणना किया गया ब्याज ₹0.00 है।`
+        )
+      );
       return;
     }
     setPostingPartyId(row.party.id);
@@ -136,16 +163,27 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
         byajAmount: row.calculatedByaj,
         date: asOfDate,
         monthlyRate: row.effectiveMonthlyRate,
-        narration: `Byaj Debit posted up to ${formatDisplayDate(asOfDate)} @ ${row.effectiveMonthlyRate}%/mo (${applyCreditGrace ? `after ${row.creditDays}d grace` : 'from bill date'})`,
+        narration:
+          lang === 'hi'
+            ? `${formatDisplayDate(asOfDate)} तक का ब्याज नामे @ ${row.effectiveMonthlyRate}%/माह (${applyCreditGrace ? `${row.creditDays} दिन अवधि के बाद` : 'बिल तिथि से'})`
+            : `Byaj Debit posted up to ${formatDisplayDate(asOfDate)} @ ${row.effectiveMonthlyRate}%/mo (${applyCreditGrace ? `after ${row.creditDays}d grace` : 'from bill date'})`,
         actorRole: shopRole,
         actorEmail,
         devicePrefix: deviceVoucherPrefix,
       });
       setFeedback(
-        `Posted BYAJ_DEBIT ${entry.voucherNo} for ${row.party.name} (${formatINR(row.calculatedByaj)} added to Party Lena; Cash Box unchanged).`
+        tr(
+          lang,
+          `Posted BYAJ_DEBIT ${entry.voucherNo} for ${row.party.name} (${formatINR(row.calculatedByaj)} added to Party Lena; Cash Box unchanged).`,
+          `${displayParty} के लिए ब्याज नामे वाउचर ${entry.voucherNo} दर्ज हुआ (${formatINR(row.calculatedByaj)} पार्टी के लेने में जोड़ा गया; रोकड़ बक्सा अपरिवर्तित)।`
+        )
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to post Byaj voucher.');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : tr(lang, 'Unable to post Byaj voucher.', 'ब्याज वाउचर दर्ज करने में समस्या आई।')
+      );
     } finally {
       setPostingPartyId(null);
     }
@@ -153,16 +191,17 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
 
   function buildWhatsAppLink(row: TakadaByajPartyReport): string {
     const payable = includeByajInWhatsApp ? row.totalWithByaj : row.totalReceivable;
+    const firmLabel = translateFirmName(lang, settings.firmName, settings.firmNameHi);
     const upiUri = settings.upiId
       ? buildUpiPaymentUri({
           upiId: settings.upiId,
-          payeeName: settings.upiPayeeName || settings.firmName,
+          payeeName: settings.upiPayeeName || firmLabel,
           amount: payable,
-          note: `Takada ${row.party.name}`,
+          note: `${tr(lang, 'Takada', 'तकादा')} ${lang === 'hi' ? row.party.nameHi || row.party.name : row.party.name}`,
         })
       : '';
     const msg = buildTakadaByajWhatsAppMessage(
-      settings.firmName,
+      firmLabel,
       row,
       includeByajInWhatsApp,
       upiUri,
@@ -171,12 +210,16 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
     return buildWhatsAppShareUrl(row.party.whatsapp || row.party.phone || '', msg);
   }
 
+  const firmDisplay = translateFirmName(lang, settings.firmName, settings.firmNameHi);
+
   return (
     <div className="space-y-2.5" data-testid="takada-byaj-tab">
       {/* 4 KPI Summary Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
         <div className="bg-white border border-[#CBD5E1] rounded px-3 py-2">
-          <div className="text-[11px] text-slate-500">Total Receivable (Lena)</div>
+          <div className="text-[11px] text-slate-500">
+            {tr(lang, 'Total Receivable (Lena)', 'कुल लेना (बाकी आवक)')}
+          </div>
           <div
             data-testid="fardi-kpi-receivable"
             className="text-base font-bold font-mono tabular-nums text-[#047857]"
@@ -185,7 +228,9 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
           </div>
         </div>
         <div className="bg-white border border-[#CBD5E1] rounded px-3 py-2">
-          <div className="text-[11px] text-slate-500">Overdue Amount</div>
+          <div className="text-[11px] text-slate-500">
+            {tr(lang, 'Overdue Amount', 'अतिदेय राशि')}
+          </div>
           <div
             data-testid="fardi-kpi-overdue"
             className="text-base font-bold font-mono tabular-nums text-[#B91C1C]"
@@ -194,7 +239,9 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
           </div>
         </div>
         <div className="bg-white border border-[#CBD5E1] rounded px-3 py-2">
-          <div className="text-[11px] text-slate-500">Calculated Byaj (Interest)</div>
+          <div className="text-[11px] text-slate-500">
+            {tr(lang, 'Calculated Byaj (Interest)', 'गणित ब्याज')}
+          </div>
           <div
             data-testid="fardi-kpi-byaj"
             className="text-base font-bold font-mono tabular-nums text-amber-700"
@@ -203,7 +250,9 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
           </div>
         </div>
         <div className="bg-white border border-[#CBD5E1] rounded px-3 py-2">
-          <div className="text-[11px] text-slate-500">Active Fardi Parties</div>
+          <div className="text-[11px] text-slate-500">
+            {tr(lang, 'Active Fardi Parties', 'सक्रिय फर्दी पार्टियाँ')}
+          </div>
           <div
             data-testid="fardi-kpi-parties"
             className="text-base font-bold font-mono tabular-nums text-slate-900"
@@ -220,21 +269,21 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
             <div className="relative w-44">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
-                aria-label="Search Fardi party or route"
+                aria-label={tr(lang, 'Search Fardi party or route', 'फर्दी पार्टी या मार्ग खोजें')}
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Party, alias, route..."
+                placeholder={tr(lang, 'Party, alias, route...', 'पार्टी, उपनाम, मार्ग...')}
                 className="w-full h-[30px] pl-8 pr-2 text-xs bg-white border border-[#CBD5E1] rounded"
               />
             </div>
 
             <select
-              aria-label="Filter by Route or Area"
+              aria-label={tr(lang, 'Filter by Route or Area', 'मार्ग या क्षेत्र के अनुसार छानें')}
               value={routeFilter}
               onChange={(e) => setRouteFilter(e.target.value)}
               className="h-[30px] px-2 text-xs bg-white border border-[#CBD5E1] rounded"
             >
-              <option value="ALL">All Routes / Areas</option>
+              <option value="ALL">{tr(lang, 'All Routes / Areas', 'सभी मार्ग / क्षेत्र')}</option>
               {routes.map((rt) => (
                 <option key={rt} value={rt}>
                   {rt}
@@ -245,15 +294,15 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
             <div
               className="inline-flex border border-[#CBD5E1] rounded overflow-hidden bg-slate-100"
               role="group"
-              aria-label="Overdue Aging Filter"
+              aria-label={tr(lang, 'Overdue Aging Filter', 'अतिदेय अवधि फ़िल्टर')}
             >
               {(
                 [
-                  ['all', 'All'],
-                  ['gt0', '>0d'],
-                  ['15plus', '15+d'],
-                  ['30plus', '30+d'],
-                  ['60plus', '60+d'],
+                  ['all', tr(lang, 'All', 'सभी')],
+                  ['gt0', tr(lang, '>0d', '>0 दिन')],
+                  ['15plus', tr(lang, '15+d', '15+ दिन')],
+                  ['30plus', tr(lang, '30+d', '30+ दिन')],
+                  ['60plus', tr(lang, '60+d', '60+ दिन')],
                 ] as const
               ).map(([k, lbl]) => (
                 <button
@@ -279,7 +328,7 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
                 checked={includeByajInWhatsApp}
                 onChange={(e) => setIncludeByajInWhatsApp(e.target.checked)}
               />
-              Include Byaj in WhatsApp
+              {tr(lang, 'Include Byaj in WhatsApp', 'व्हाट्सएप में ब्याज शामिल करें')}
             </label>
 
             <button
@@ -288,7 +337,7 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
               className="h-[30px] inline-flex items-center gap-1 px-2.5 text-xs font-semibold text-white bg-[#0F172A] rounded hover:bg-slate-800 whitespace-nowrap"
             >
               <Printer className="w-3.5 h-3.5" />
-              Print Takada Fardi
+              {tr(lang, 'Print Takada Fardi', 'तकादा फर्दी प्रिंट करें')}
             </button>
           </div>
         </div>
@@ -296,10 +345,10 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200">
           <div className="flex flex-wrap items-center gap-3">
             <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700">
-              <span>As Of:</span>
+              <span>{tr(lang, 'As Of:', 'तिथि तक:')}</span>
               <input
                 type="date"
-                aria-label="Byaj calculation date"
+                aria-label={tr(lang, 'Byaj calculation date', 'ब्याज गणना तिथि')}
                 value={asOfDate}
                 onChange={(e) => setAsOfDate(e.target.value)}
                 className="h-[28px] px-1.5 font-mono text-xs border border-[#CBD5E1] rounded bg-white"
@@ -312,7 +361,7 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
                 checked={useGlobalRateOverride}
                 onChange={(e) => setUseGlobalRateOverride(e.target.checked)}
               />
-              Global Byaj Override:
+              {tr(lang, 'Global Byaj Override:', 'समान ब्याज दर लागू करें:')}
             </label>
 
             <div className="inline-flex items-center gap-1">
@@ -320,13 +369,15 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
                 type="number"
                 step="0.1"
                 min="0"
-                aria-label="Global monthly Byaj rate percent"
+                aria-label={tr(lang, 'Global monthly Byaj rate percent', 'समान मासिक ब्याज दर प्रतिशत')}
                 value={globalRateInput}
                 disabled={!useGlobalRateOverride}
                 onChange={(e) => setGlobalRateInput(e.target.value)}
                 className="w-16 h-[28px] px-1.5 font-mono text-right text-xs border border-[#CBD5E1] rounded disabled:bg-slate-100 disabled:text-slate-400"
               />
-              <span className="text-[11px] text-slate-600 font-mono">%/mo</span>
+              <span className="text-[11px] text-slate-600 font-mono">
+                {tr(lang, '%/mo', '%/माह')}
+              </span>
             </div>
 
             <div className="inline-flex border border-[#CBD5E1] rounded overflow-hidden bg-slate-100">
@@ -337,7 +388,7 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
                   applyCreditGrace ? 'bg-amber-600 text-white' : 'text-slate-700 hover:bg-slate-200'
                 }`}
               >
-                With Grace Days
+                {tr(lang, 'With Grace Days', 'छूट अवधि सहित')}
               </button>
               <button
                 type="button"
@@ -346,13 +397,17 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
                   !applyCreditGrace ? 'bg-amber-600 text-white' : 'text-slate-700 hover:bg-slate-200'
                 }`}
               >
-                No Grace (Bill Date)
+                {tr(lang, 'No Grace (Bill Date)', 'बिना छूट (बिल तिथि से)')}
               </button>
             </div>
           </div>
 
           <div className="text-[11px] text-slate-500">
-            FIFO Engine: Oldest Opening / Sale / Byaj bills settled first · Simple Byaj = Pending × Rate × Days / 3000
+            {tr(
+              lang,
+              'FIFO Engine: Oldest Opening / Sale / Byaj bills settled first · Simple Byaj = Pending × Rate × Days / 3000',
+              'क्रमबद्ध समायोजन: सबसे पुराने प्रारंभिक / बिक्री / ब्याज बिल पहले चुकता होते हैं · साधारण ब्याज = बाकी × दर × दिन / 3000'
+            )}
           </div>
         </div>
       </div>
@@ -381,26 +436,45 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
             <thead>
               <tr className="bg-[#0F172A] text-slate-100 h-[34px] text-[11px] font-semibold">
                 <th className="px-2 w-[34px] text-center border-r border-slate-700">+</th>
-                <th className="px-3 border-r border-slate-700">Party · Route / Area</th>
-                <th className="px-2 text-right border-r border-slate-700">Credit / Rate</th>
-                <th className="px-2 text-right border-r border-slate-700">Receivable (Lena)</th>
-                <th className="px-2 text-right border-r border-slate-700">Overdue Amt</th>
-                <th className="px-2 text-right border-r border-slate-700">Max Overdue</th>
-                <th className="px-2 text-right border-r border-slate-700">Calculated Byaj</th>
-                <th className="px-2 text-right border-r border-slate-700">Total w/ Byaj</th>
-                <th className="px-3 text-right">Actions</th>
+                <th className="px-3 border-r border-slate-700">
+                  {tr(lang, 'Party · Route / Area', 'पार्टी · मार्ग / क्षेत्र')}
+                </th>
+                <th className="px-2 text-right border-r border-slate-700">
+                  {tr(lang, 'Credit / Rate', 'उधार अवधि / दर')}
+                </th>
+                <th className="px-2 text-right border-r border-slate-700">
+                  {tr(lang, 'Receivable (Lena)', 'लेना (बाकी)')}
+                </th>
+                <th className="px-2 text-right border-r border-slate-700">
+                  {tr(lang, 'Overdue Amt', 'अतिदेय राशि')}
+                </th>
+                <th className="px-2 text-right border-r border-slate-700">
+                  {tr(lang, 'Max Overdue', 'अधिकतम देरी')}
+                </th>
+                <th className="px-2 text-right border-r border-slate-700">
+                  {tr(lang, 'Calculated Byaj', 'गणित ब्याज')}
+                </th>
+                <th className="px-2 text-right border-r border-slate-700">
+                  {tr(lang, 'Total w/ Byaj', 'ब्याज सहित कुल')}
+                </th>
+                <th className="px-3 text-right">{tr(lang, 'Actions', 'कार्य')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
               {filteredParties.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="px-4 py-8 text-center text-slate-500">
-                    No active receivable (Lena) parties match the current Takada Fardi filter.
+                    {tr(
+                      lang,
+                      'No active receivable (Lena) parties match the current Takada Fardi filter.',
+                      'वर्तमान तकादा फर्दी फ़िल्टर में कोई सक्रिय बकाया (लेना) पार्टी नहीं मिली।'
+                    )}
                   </td>
                 </tr>
               ) : (
                 filteredParties.map((row) => {
                   const isExpanded = Boolean(expandedPartyIds[row.party.id]);
+                  const partyDisplay = lang === 'hi' ? row.party.nameHi || row.party.name : row.party.name;
                   return (
                     <React.Fragment key={row.party.id}>
                       <tr className="h-[38px] hover:bg-amber-50/30">
@@ -409,7 +483,11 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
                             type="button"
                             onClick={() => toggleExpand(row.party.id)}
                             aria-expanded={isExpanded}
-                            aria-label={`Expand FIFO bills for ${row.party.name}`}
+                            aria-label={tr(
+                              lang,
+                              `Expand FIFO bills for ${row.party.name}`,
+                              `${partyDisplay} के बिल विवरण खोलें`
+                            )}
                             className="p-1 text-slate-600 hover:text-slate-900 rounded"
                           >
                             {isExpanded ? (
@@ -420,17 +498,19 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
                           </button>
                         </td>
                         <td className="px-3 border-r border-slate-200">
-                          <div className="font-semibold text-slate-900">
-                            {lang === 'hi' ? row.party.nameHi : row.party.name}
-                          </div>
+                          <div className="font-semibold text-slate-900">{partyDisplay}</div>
                           <div className="text-[10.5px] text-slate-500">
                             <span className="font-medium text-slate-700">{row.areaOrRoute}</span>
-                            {row.party.phone ? ` · ${row.party.phone}` : ''} · {row.bills.length} pending bill
-                            {row.bills.length === 1 ? '' : 's'}
+                            {row.party.phone ? ` · ${row.party.phone}` : ''} ·{' '}
+                            {lang === 'hi'
+                              ? `${row.bills.length} बाकी बिल`
+                              : `${row.bills.length} pending bill${row.bills.length === 1 ? '' : 's'}`}
                           </div>
                         </td>
                         <td className="px-2 text-right font-mono tabular-nums text-slate-600 border-r border-slate-200">
-                          {row.creditDays}d · {row.effectiveMonthlyRate}%/mo
+                          {row.creditDays}
+                          {tr(lang, 'd', ' दिन')} · {row.effectiveMonthlyRate}
+                          {tr(lang, '%/mo', '%/माह')}
                         </td>
                         <td className="px-2 text-right font-mono font-bold tabular-nums text-[#047857] border-r border-slate-200">
                           {formatINR(row.totalReceivable)}
@@ -441,10 +521,15 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
                         <td className="px-2 text-right font-mono tabular-nums border-r border-slate-200">
                           {row.maxOverdueDays > 0 ? (
                             <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#FEF2F2] text-[#B91C1C] border border-red-200 font-bold text-[11px]">
-                              {row.maxOverdueDays}d
+                              {row.maxOverdueDays}
+                              {tr(lang, 'd', ' दिन')}
                             </span>
                           ) : (
-                            <span className="text-slate-400 text-[11px]">Within {row.creditDays}d</span>
+                            <span className="text-slate-400 text-[11px]">
+                              {lang === 'hi'
+                                ? `${row.creditDays} दिन के भीतर`
+                                : `Within ${row.creditDays}d`}
+                            </span>
                           )}
                         </td>
                         <td className="px-2 text-right font-mono font-bold tabular-nums text-amber-700 border-r border-slate-200">
@@ -458,11 +543,15 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
                             href={buildWhatsAppLink(row)}
                             target="_blank"
                             rel="noopener noreferrer"
-                            aria-label={`WhatsApp Takada reminder for ${row.party.name}`}
+                            aria-label={tr(
+                              lang,
+                              `WhatsApp Takada reminder for ${row.party.name}`,
+                              `${partyDisplay} को व्हाट्सएप तकादा भेजें`
+                            )}
                             className="h-[26px] inline-flex items-center gap-1 px-2 bg-[#047857] text-white rounded font-semibold hover:bg-emerald-800"
                           >
                             <MessageCircle className="w-3 h-3" />
-                            WhatsApp
+                            {tr(lang, 'WhatsApp', 'व्हाट्सएप')}
                           </a>
 
                           {canPostByaj ? (
@@ -473,15 +562,19 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
                               className="h-[26px] inline-flex items-center gap-1 px-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-45 text-white rounded font-semibold"
                             >
                               <PlusCircle className="w-3 h-3" />
-                              + Post Byaj
+                              {tr(lang, '+ Post Byaj', '+ ब्याज दर्ज करें')}
                             </button>
                           ) : (
                             <span
-                              title="Only Shop Owner or Accountant can post Byaj debit vouchers"
+                              title={tr(
+                                lang,
+                                'Only Shop Owner or Accountant can post Byaj debit vouchers',
+                                'केवल दुकान मालिक या मुनीम ही ब्याज नामे वाउचर दर्ज कर सकते हैं'
+                              )}
                               className="h-[26px] inline-flex items-center gap-1 px-2 bg-slate-100 border border-slate-200 text-slate-500 rounded text-[10.5px] font-medium"
                             >
                               <Lock className="w-3 h-3" />
-                              Owner/CA
+                              {tr(lang, 'Owner/Accountant', 'मालिक/मुनीम')}
                             </span>
                           )}
                         </td>
@@ -494,25 +587,32 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
                             <div className="bg-white border border-[#CBD5E1] rounded overflow-hidden">
                               <div className="px-2.5 py-1.5 bg-slate-100 border-b border-[#CBD5E1] flex items-center justify-between text-[11px] font-semibold text-slate-700">
                                 <span>
-                                  Bill-by-Bill FIFO Aging Breakdown — {row.party.name} ({row.areaOrRoute})
+                                  {tr(
+                                    lang,
+                                    `Bill-by-Bill FIFO Aging Breakdown — ${row.party.name} (${row.areaOrRoute})`,
+                                    `बिल-वार क्रमबद्ध अवधि विवरण — ${partyDisplay} (${row.areaOrRoute})`
+                                  )}
                                 </span>
                                 <span className="font-mono text-slate-500">
-                                  Last Jama Receipt: {row.lastReceiptDate ? formatDisplayDate(row.lastReceiptDate) : 'None'}
+                                  {tr(lang, 'Last Jama Receipt:', 'अंतिम जमा प्राप्ति:')}{' '}
+                                  {row.lastReceiptDate
+                                    ? formatDisplayDate(row.lastReceiptDate)
+                                    : tr(lang, 'None', 'कोई नहीं')}
                                 </span>
                               </div>
                               <table className="w-full text-left border-collapse text-[11px] font-mono">
                                 <thead>
                                   <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 h-[28px]">
-                                    <th className="px-2.5 font-sans">Type</th>
-                                    <th className="px-2">Voucher #</th>
-                                    <th className="px-2">Bill Date</th>
-                                    <th className="px-2">Due Date</th>
-                                    <th className="px-2 text-right">Original ₹</th>
-                                    <th className="px-2 text-right">FIFO Settled</th>
-                                    <th className="px-2 text-right">Pending ₹</th>
-                                    <th className="px-2 text-right">Overdue</th>
-                                    <th className="px-2 text-right">Byaj Days</th>
-                                    <th className="px-2.5 text-right">Bill Byaj ₹</th>
+                                    <th className="px-2.5 font-sans">{tr(lang, 'Type', 'प्रकार')}</th>
+                                    <th className="px-2">{tr(lang, 'Voucher #', 'वाउचर क्र.')}</th>
+                                    <th className="px-2">{tr(lang, 'Bill Date', 'बिल तिथि')}</th>
+                                    <th className="px-2">{tr(lang, 'Due Date', 'देय तिथि')}</th>
+                                    <th className="px-2 text-right">{tr(lang, 'Original ₹', 'मूल राशि ₹')}</th>
+                                    <th className="px-2 text-right">{tr(lang, 'Settled', 'चुकता')}</th>
+                                    <th className="px-2 text-right">{tr(lang, 'Pending ₹', 'बाकी ₹')}</th>
+                                    <th className="px-2 text-right">{tr(lang, 'Overdue', 'अतिदेय')}</th>
+                                    <th className="px-2 text-right">{tr(lang, 'Byaj Days', 'ब्याज दिन')}</th>
+                                    <th className="px-2.5 text-right">{tr(lang, 'Bill Byaj ₹', 'बिल ब्याज ₹')}</th>
                                   </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-100">
@@ -528,7 +628,7 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
                                                 : 'bg-emerald-50 text-[#047857]'
                                           }`}
                                         >
-                                          {bill.kind}
+                                          {billKindLabel(bill.kind)}
                                         </span>
                                       </td>
                                       <td className="px-2 font-semibold text-slate-800">{bill.voucherNo}</td>
@@ -543,13 +643,19 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
                                       </td>
                                       <td className="px-2 text-right tabular-nums">
                                         {bill.overdueDays > 0 ? (
-                                          <span className="text-[#B91C1C] font-bold">{bill.overdueDays}d</span>
+                                          <span className="text-[#B91C1C] font-bold">
+                                            {bill.overdueDays}
+                                            {tr(lang, 'd', ' दिन')}
+                                          </span>
                                         ) : (
-                                          <span className="text-slate-400">0d</span>
+                                          <span className="text-slate-400">
+                                            0{tr(lang, 'd', ' दिन')}
+                                          </span>
                                         )}
                                       </td>
                                       <td className="px-2 text-right tabular-nums text-slate-600">
-                                        {bill.chargeableDays}d
+                                        {bill.chargeableDays}
+                                        {tr(lang, 'd', ' दिन')}
                                       </td>
                                       <td className="px-2.5 text-right font-bold tabular-nums text-amber-700">
                                         {formatINR(bill.byajAmount, false)}
@@ -577,13 +683,15 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
           className="fixed inset-0 z-50 bg-slate-900/65 flex items-center justify-center p-4 overflow-y-auto"
           role="dialog"
           aria-modal="true"
-          aria-label="Print Takada Fardi Collection Sheet"
+          aria-label={tr(lang, 'Print Takada Fardi Collection Sheet', 'तकादा फर्दी वसूली पत्रक प्रिंट करें')}
         >
           <div className="bg-white border border-[#CBD5E1] rounded max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden">
             <div className="no-print bg-[#0F172A] text-white px-4 py-2.5 flex items-center justify-between text-xs">
               <span className="font-bold">
-                Takada Fardi Collection Sheet ({filteredParties.length} Parties · Route:{' '}
-                {routeFilter === 'ALL' ? 'All Routes' : routeFilter})
+                {tr(lang, 'Takada Fardi Collection Sheet', 'तकादा फर्दी वसूली पत्रक')} (
+                {filteredParties.length} {tr(lang, 'Parties', 'पार्टियाँ')} ·{' '}
+                {tr(lang, 'Route:', 'मार्ग:')}{' '}
+                {routeFilter === 'ALL' ? tr(lang, 'All Routes', 'सभी मार्ग') : routeFilter})
               </span>
               <div className="flex items-center gap-2">
                 <button
@@ -592,12 +700,12 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
                   className="h-[28px] inline-flex items-center gap-1 px-3 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded"
                 >
                   <Printer className="w-3.5 h-3.5" />
-                  Print Sheet
+                  {tr(lang, 'Print Sheet', 'पत्रक प्रिंट करें')}
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowPrintSheet(false)}
-                  aria-label="Close Takada Fardi print preview"
+                  aria-label={tr(lang, 'Close Takada Fardi print preview', 'तकादा फर्दी प्रिंट पूर्वावलोकन बंद करें')}
                   className="p-1 text-slate-300 hover:text-white"
                 >
                   <X className="w-4 h-4" />
@@ -608,14 +716,23 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
             <div className="p-5 overflow-y-auto bg-white text-slate-900 text-xs space-y-3">
               <div className="flex items-start justify-between border-b-2 border-slate-900 pb-2">
                 <div>
-                  <h2 className="text-base font-bold uppercase tracking-tight">{settings.firmName}</h2>
+                  <h2 className="text-base font-bold uppercase tracking-tight">{firmDisplay}</h2>
                   <p className="text-[11px] text-slate-600">
-                    TAKADA FARDI — FIELD COLLECTION &amp; BYAJ SHEET (तकादा फर्दी सूची)
+                    {tr(
+                      lang,
+                      'TAKADA FARDI — FIELD COLLECTION & BYAJ SHEET',
+                      'तकादा फर्दी — वसूली एवं ब्याज सूची'
+                    )}
                   </p>
                 </div>
                 <div className="text-right font-mono text-[11px]">
-                  <div>Date: {formatDisplayDate(asOfDate)}</div>
-                  <div>Route: {routeFilter === 'ALL' ? 'All Routes' : routeFilter}</div>
+                  <div>
+                    {tr(lang, 'Date:', 'तिथि:')} {formatDisplayDate(asOfDate)}
+                  </div>
+                  <div>
+                    {tr(lang, 'Route:', 'मार्ग:')}{' '}
+                    {routeFilter === 'ALL' ? tr(lang, 'All Routes', 'सभी मार्ग') : routeFilter}
+                  </div>
                 </div>
               </div>
 
@@ -623,13 +740,27 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
                 <thead>
                   <tr className="bg-slate-100 border-b border-slate-400 h-[30px] font-bold">
                     <th className="px-2 border-r border-slate-300 w-[30px]">#</th>
-                    <th className="px-2 border-r border-slate-300">Party Name &amp; Phone</th>
-                    <th className="px-2 border-r border-slate-300">Route / Area</th>
-                    <th className="px-2 text-right border-r border-slate-300">Due (Lena)</th>
-                    <th className="px-2 text-right border-r border-slate-300">Overdue</th>
-                    <th className="px-2 text-right border-r border-slate-300">Byaj ₹</th>
-                    <th className="px-2 text-right border-r border-slate-300 w-[115px]">Collected ₹</th>
-                    <th className="px-2 w-[110px]">Mode / Sign</th>
+                    <th className="px-2 border-r border-slate-300">
+                      {tr(lang, 'Party Name & Phone', 'पार्टी का नाम व फ़ोन')}
+                    </th>
+                    <th className="px-2 border-r border-slate-300">
+                      {tr(lang, 'Route / Area', 'मार्ग / क्षेत्र')}
+                    </th>
+                    <th className="px-2 text-right border-r border-slate-300">
+                      {tr(lang, 'Due (Lena)', 'बाकी (लेना)')}
+                    </th>
+                    <th className="px-2 text-right border-r border-slate-300">
+                      {tr(lang, 'Overdue', 'अतिदेय')}
+                    </th>
+                    <th className="px-2 text-right border-r border-slate-300">
+                      {tr(lang, 'Byaj ₹', 'ब्याज ₹')}
+                    </th>
+                    <th className="px-2 text-right border-r border-slate-300 w-[115px]">
+                      {tr(lang, 'Collected ₹', 'वसूली ₹')}
+                    </th>
+                    <th className="px-2 w-[110px]">
+                      {tr(lang, 'Mode / Sign', 'माध्यम / हस्ताक्षर')}
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-300">
@@ -637,7 +768,9 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
                     <tr key={row.party.id} className="h-[34px]">
                       <td className="px-2 font-mono border-r border-slate-300">{idx + 1}</td>
                       <td className="px-2 border-r border-slate-300">
-                        <div className="font-semibold">{row.party.name}</div>
+                        <div className="font-semibold">
+                          {lang === 'hi' ? row.party.nameHi || row.party.name : row.party.name}
+                        </div>
                         <div className="font-mono text-[10px] text-slate-500">{row.party.phone || '—'}</div>
                       </td>
                       <td className="px-2 border-r border-slate-300">{row.areaOrRoute}</td>
@@ -645,7 +778,9 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
                         {formatINR(row.totalReceivable, false)}
                       </td>
                       <td className="px-2 text-right font-mono tabular-nums border-r border-slate-300">
-                        {row.maxOverdueDays > 0 ? `${row.maxOverdueDays}d` : '0d'}
+                        {row.maxOverdueDays > 0
+                          ? `${row.maxOverdueDays}${tr(lang, 'd', ' दिन')}`
+                          : `0${tr(lang, 'd', ' दिन')}`}
                       </td>
                       <td className="px-2 text-right font-mono tabular-nums border-r border-slate-300">
                         {formatINR(row.calculatedByaj, false)}
@@ -658,7 +793,8 @@ export const TakadaByajTab: React.FC<TakadaByajTabProps> = ({
                 <tfoot>
                   <tr className="bg-slate-100 border-t-2 border-slate-500 h-[32px] font-bold font-mono">
                     <td colSpan={3} className="px-2 font-sans text-right border-r border-slate-300">
-                      TOTAL ({filteredParties.length} Parties)
+                      {tr(lang, 'TOTAL', 'कुल योग')} ({filteredParties.length}{' '}
+                      {tr(lang, 'Parties', 'पार्टियाँ')})
                     </td>
                     <td className="px-2 text-right tabular-nums border-r border-slate-300">
                       {formatINR(filteredKpis.totalReceivable, false)}

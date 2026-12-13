@@ -1,9 +1,11 @@
 import React, { useRef, useState } from 'react';
 import { Camera, Paperclip, Upload, X } from 'lucide-react';
-import type { VoucherAttachment } from '../types/models';
+import type { Language, VoucherAttachment } from '../types/models';
 import { generateId } from '../db/database';
+import { t, tr } from '../i18n/translations';
 
 interface ScanAttachModalProps {
+  lang?: Language;
   title: string;
   attachments: VoucherAttachment[];
   onAdd: (att: VoucherAttachment) => void;
@@ -12,6 +14,7 @@ interface ScanAttachModalProps {
 }
 
 export const ScanAttachModal: React.FC<ScanAttachModalProps> = ({
+  lang = 'en',
   title,
   attachments,
   onAdd,
@@ -25,7 +28,7 @@ export const ScanAttachModal: React.FC<ScanAttachModalProps> = ({
 
   function stopCamera() {
     if (streamRef.current) {
-      streamRef.current.getTracks().forEach((tr) => tr.stop());
+      streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
     }
     setStreamActive(false);
@@ -42,7 +45,13 @@ export const ScanAttachModal: React.FC<ScanAttachModalProps> = ({
       }
       setStreamActive(true);
     } catch {
-      setCameraError('Webcam/Scanner not available in this browser. Use File Upload below to attach bill photo/PDF.');
+      setCameraError(
+        tr(
+          lang,
+          'Webcam/Scanner not available in this browser. Use File Upload below to attach bill photo/PDF.',
+          'इस ब्राउज़र में कैमरा/स्कैनर उपलब्ध नहीं है। बिल फ़ोटो या पीडीएफ जोड़ने हेतु नीचे फ़ाइल अपलोड चुनें।'
+        )
+      );
     }
   }
 
@@ -96,7 +105,9 @@ export const ScanAttachModal: React.FC<ScanAttachModalProps> = ({
         <div className="bg-[#0F172A] text-white px-4 py-2.5 flex items-center justify-between">
           <div className="flex items-center gap-2 text-xs font-semibold">
             <Paperclip className="w-3.5 h-3.5 text-amber-400" />
-            <span id="scan-modal-title">Scan & Attach Document · {title}</span>
+            <span id="scan-modal-title">
+              {tr(lang, 'Scan & Attach Document', 'दस्तावेज़ स्कैन व संलग्न करें')} · {title}
+            </span>
           </div>
           <button
             type="button"
@@ -104,7 +115,7 @@ export const ScanAttachModal: React.FC<ScanAttachModalProps> = ({
               stopCamera();
               onClose();
             }}
-            aria-label="Close scan attachment dialog"
+            aria-label={t(lang, 'close')}
             className="text-slate-300 hover:text-white"
           >
             <X className="w-4 h-4" />
@@ -120,7 +131,7 @@ export const ScanAttachModal: React.FC<ScanAttachModalProps> = ({
                 className="h-[34px] inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-white bg-[#0F172A] rounded hover:bg-slate-800"
               >
                 <Camera className="w-3.5 h-3.5" />
-                Open Webcam / Document Scanner
+                {tr(lang, 'Open Webcam / Document Scanner', 'कैमरा / स्कैनर खोलें')}
               </button>
             ) : (
               <button
@@ -129,13 +140,13 @@ export const ScanAttachModal: React.FC<ScanAttachModalProps> = ({
                 className="h-[34px] inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-white bg-[#047857] rounded hover:bg-emerald-800"
               >
                 <Camera className="w-3.5 h-3.5" />
-                Capture Bill Photo
+                {tr(lang, 'Capture Bill Photo', 'बिल फ़ोटो खींचें')}
               </button>
             )}
 
             <label className="h-[34px] inline-flex items-center gap-1.5 px-3 text-xs font-semibold text-slate-800 bg-white border border-[#CBD5E1] rounded hover:bg-slate-50 cursor-pointer">
               <Upload className="w-3.5 h-3.5" />
-              Attach Image / PDF File
+              {tr(lang, 'Attach Image / PDF File', 'फ़ोटो / पीडीएफ फ़ाइल जोड़ें')}
               <input
                 type="file"
                 accept="image/*,.pdf"
@@ -155,10 +166,16 @@ export const ScanAttachModal: React.FC<ScanAttachModalProps> = ({
 
           <div className="border-t border-[#CBD5E1] pt-3 space-y-2">
             <div className="text-xs font-semibold text-slate-700">
-              Attached Documents ({attachments.length})
+              {tr(lang, 'Attached Documents', 'संलग्न दस्तावेज़')} ({attachments.length})
             </div>
             {attachments.length === 0 ? (
-              <p className="text-xs text-slate-500">No physical bill photos or transport receipts attached yet.</p>
+              <p className="text-xs text-slate-500">
+                {tr(
+                  lang,
+                  'No physical bill photos or transport receipts attached yet.',
+                  'अभी तक कोई बिल फ़ोटो या बिल्टी रसीद संलग्न नहीं है।'
+                )}
+              </p>
             ) : (
               <div className="grid grid-cols-2 gap-2">
                 {attachments.map((att) => (
@@ -176,7 +193,7 @@ export const ScanAttachModal: React.FC<ScanAttachModalProps> = ({
                     <button
                       type="button"
                       onClick={() => onRemove(att.id)}
-                      aria-label={`Remove ${att.fileName}`}
+                      aria-label={tr(lang, `Remove ${att.fileName}`, `${att.fileName} हटाएँ`)}
                       className="text-slate-400 hover:text-[#B91C1C]"
                     >
                       <X className="w-3.5 h-3.5" />

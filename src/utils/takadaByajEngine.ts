@@ -342,7 +342,7 @@ export function buildTakadaByajWhatsAppMessage(
         ? `• ब्याज (${report.effectiveMonthlyRate}%/माह): ${formatINR(report.calculatedByaj)}\n• ब्याज सहित कुल देय: ${formatINR(payable)}`
         : '',
       oldestBill ? `• सबसे पुराना बिल: ${oldestBill.voucherNo} (${formatDisplayDate(oldestBill.billDate)})` : '',
-      upiUri ? `UPI भुगतान लिंक: ${upiUri}` : '',
+      upiUri ? `यूपीआई भुगतान लिंक: ${upiUri}` : '',
       `कृपया शीघ्र भुगतान करें। धन्यवाद — ${firmName}`,
     ];
     return lines.filter(Boolean).join('\n');

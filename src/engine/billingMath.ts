@@ -12,6 +12,7 @@ import {
   round2,
 } from './talpati';
 import { buildTalpatiMarka } from './ezyParity';
+import { FOOTWEAR_GST_SLABS } from './footwearEngine';
 
 /**
  * Parses and applies cascading multi-tier discounts like "5+3+1" or "10 + 2.5".
@@ -71,6 +72,10 @@ export interface LineCalcInput {
   batchNo?: string;
   serialNumbers?: string[];
   variantLabel?: string;
+  footwearSize?: string;
+  sizeBreakdown?: Record<string, number>;
+  cartonCount?: number;
+  sizeRatioExpr?: string;
   isReturn: boolean;
   qtyInput: string;
   marka?: string;
@@ -110,10 +115,16 @@ export function calculateInvoiceLine(input: LineCalcInput): InvoiceLine {
     piecesCount = input.packetCount ?? 0;
   }
 
+  const effectiveSlabs =
+    item.taxSlabs && item.taxSlabs.length > 0
+      ? item.taxSlabs
+      : item.footwearGstSlab
+        ? FOOTWEAR_GST_SLABS
+        : undefined;
   const gstPercent =
     input.overrideGstPercent !== undefined
       ? input.overrideGstPercent
-      : resolveSlabGstPercent(input.rate, item.gstPercent, item.taxSlabs);
+      : resolveSlabGstPercent(input.rate, item.gstPercent, effectiveSlabs);
   const cessPercent = item.cessPercent ?? 0;
   const totalTaxRate = gstPercent + cessPercent;
 
@@ -182,6 +193,10 @@ export function calculateInvoiceLine(input: LineCalcInput): InvoiceLine {
     batchNo: input.batchNo,
     serialNumbers: cleanedSerials.length > 0 ? cleanedSerials : undefined,
     variantLabel: input.variantLabel,
+    footwearSize: input.footwearSize,
+    sizeBreakdown: input.sizeBreakdown,
+    cartonCount: input.cartonCount,
+    sizeRatioExpr: input.sizeRatioExpr,
     isServiceItem: Boolean(item.isServiceItem),
     isFixedAsset: Boolean(item.isFixedAsset),
     isReturn,

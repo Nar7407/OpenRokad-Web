@@ -47,10 +47,18 @@ import {
   type PenDriveDeltaPackage,
 } from '../engine/syncAdapters';
 import { SHOP_ROLE_LABELS } from '../engine/rbac';
-import { INDIAN_STATES, todayISO } from '../i18n/translations';
+import {
+  formatFinancialYear,
+  INDIAN_STATES,
+  todayISO,
+  tr,
+  translateFirmName,
+  translateLocalUserName,
+} from '../i18n/translations';
 import type { AutoSyncController } from '../hooks/useAutoSync';
 import { GoogleGLogo } from './CloudSyncHeaderControl';
 import { StaffAccessPanel } from './StaffAccessPanel';
+import { SyncQueueTable } from './SyncQueueInspectorModal';
 
 interface SyncSettingsViewProps {
   lang: Language;
@@ -64,6 +72,7 @@ interface SyncSettingsViewProps {
 }
 
 export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
+  lang,
   settings,
   activeUser,
   shopRole,
@@ -111,7 +120,7 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
   const [newFirmName, setNewFirmName] = useState('');
   const [newFirmFy, setNewFirmFy] = useState('FY 2026-27');
   const [newFirmGstin, setNewFirmGstin] = useState('');
-  const [newFirmState, setNewFirmState] = useState('08');
+  const [newFirmState] = useState('08');
 
   const pendingEvents = useMemo(
     () => syncEvents.filter((e) => e.sync_status !== 'synced'),
@@ -135,6 +144,19 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
     setTimeout(() => setStatusMsg(''), 5000);
   };
 
+  const translateLocalRole = (role: string) => {
+    if (lang === 'en') return role;
+    const translated = translateLocalUserName(lang, role);
+    if (translated !== role) return translated;
+    const r = role.toLowerCase();
+    if (r.includes('owner') || r.includes('admin')) return 'मालिक';
+    if (r.includes('manager')) return 'प्रबंधक';
+    if (r.includes('accountant') || r.includes('munim')) return 'मुनीम';
+    if (r.includes('counter') || r.includes('operator')) return 'काउंटर ऑपरेटर';
+    if (r.includes('auditor') || r.includes('viewer')) return 'लेखा परीक्षक';
+    return role;
+  };
+
   // 1. Pen-Drive Delta Export (+ Optional Auto-Wipe)
   const handlePenDriveExport = async () => {
     const pkg = buildPenDriveDeltaPackage(
@@ -155,11 +177,19 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
     if (autoWipeAfterExport && pkg.events.length > 0) {
       const wiped = await wipeTransferredPendingEvents(pkg.events.map((e) => e.id));
       notify(
-        `Pen-Drive Delta exported (${pkg.events.length} events, Checksum ${pkg.checksum}) & auto-wiped ${wiped} queued source events.`
+        tr(
+          lang,
+          `Pen-Drive Delta exported (${pkg.events.length} events, Checksum ${pkg.checksum}) & auto-wiped ${wiped} queued source events.`,
+          `पेन-ड्राइव डेल्टा निर्यात किया गया (${pkg.events.length} प्रविष्टियाँ, सत्यापन कोड ${pkg.checksum}) और ${wiped} लंबित प्रविष्टियाँ स्वतः साफ़ की गईं।`
+        )
       );
     } else {
       notify(
-        `Pen-Drive Delta exported (.rokad-sync.json · ${pkg.events.length} events, CRC ${pkg.checksum}). Plug into destination PC to merge.`
+        tr(
+          lang,
+          `Pen-Drive Delta exported (${pkg.events.length} events, CRC ${pkg.checksum}). Plug into destination PC to merge.`,
+          `पेन-ड्राइव डेल्टा निर्यात किया गया (${pkg.events.length} प्रविष्टियाँ, सत्यापन कोड ${pkg.checksum})। दूसरे कंप्यूटर में मर्ज करें।`
+        )
       );
     }
   };
@@ -173,10 +203,15 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
       const pkg = JSON.parse(text) as PenDriveDeltaPackage;
       const check = verifyPenDriveDeltaPackage(pkg);
       if (!check.valid) {
-        notify(`Checksum verification FAILED! Expected ${check.expectedChecksum || 'valid delta'}. Merge aborted safely.`);
+        notify(
+          tr(
+            lang,
+            `Checksum verification FAILED! Expected ${check.expectedChecksum || 'valid delta'}. Merge aborted safely.`,
+            `सत्यापन कोड मिलान विफल! मर्ज सुरक्षित रूप से रोक दिया गया।`
+          )
+        );
         return;
       }
-      // Deduplicate incoming envelopes by event id (keeping highest updated_at)
       const dedupeMap = new Map<string, SyncEnvelope>();
       for (const ev of pkg.events) {
         const prev = dedupeMap.get(ev.id);
@@ -188,10 +223,18 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
       const { toApplyLocally, conflictsResolved } = mergeSyncEnvelopes(syncEvents, dedupedEvents);
       const applied = await applyIncomingEnvelopes(toApplyLocally);
       notify(
-        `Pen-Drive Verified (CRC ${pkg.checksum}): Merged ${applied} new records (${dedupedEvents.length} unique events, ${conflictsResolved} LWW conflicts resolved).`
+        tr(
+          lang,
+          `Pen-Drive Verified (CRC ${pkg.checksum}): Merged ${applied} new records (${dedupedEvents.length} unique events, ${conflictsResolved} conflicts resolved).`,
+          `पेन-ड्राइव सत्यापित (${pkg.checksum}): ${applied} नए रिकॉर्ड मर्ज हुए (${dedupedEvents.length} प्रविष्टियाँ, ${conflictsResolved} टकराव सुलझाए गए)।`
+        )
       );
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Invalid Pen-Drive delta file.');
+      notify(
+        err instanceof Error
+          ? err.message
+          : tr(lang, 'Invalid Pen-Drive delta file.', 'अमान्य पेन-ड्राइव डेल्टा फ़ाइल।')
+      );
     } finally {
       e.target.value = '';
     }
@@ -200,11 +243,15 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
   const handleTakeAutoSnapshotNow = async () => {
     const snap = await saveAutoBackupSnapshot();
     if (!snap) {
-      notify('Unable to create daily snapshot.');
+      notify(tr(lang, 'Unable to create daily snapshot.', 'दैनिक स्नैपशॉट नहीं बन सका।'));
       return;
     }
     notify(
-      `Saved daily snapshot for ${snap.date} (${snap.recordCounts.invoices} bills, ${snap.recordCounts.parties} parties, ${snap.recordCounts.items} items).`
+      tr(
+        lang,
+        `Saved daily snapshot for ${snap.date} (${snap.recordCounts.invoices} bills, ${snap.recordCounts.parties} parties, ${snap.recordCounts.items} items).`,
+        `${snap.date} का दैनिक स्नैपशॉट सहेजा गया (${snap.recordCounts.invoices} बिल, ${snap.recordCounts.parties} पार्टी, ${snap.recordCounts.items} आइटम)।`
+      )
     );
   };
 
@@ -218,15 +265,31 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
     a.download = `OpenRokad_AutoBackup_${snap.date}.rokad-sync.json`;
     a.click();
     URL.revokeObjectURL(url);
-    notify(`Downloaded daily auto-backup snapshot (${snap.date}).`);
+    notify(
+      tr(
+        lang,
+        `Downloaded daily auto-backup snapshot (${snap.date}).`,
+        `दैनिक ऑटो-बैकअप स्नैपशॉट डाउनलोड हुआ (${snap.date})।`
+      )
+    );
   };
 
   const handleRestoreAutoSnapshot = async (snapId: string) => {
     try {
       const restoredCount = await restoreAutoBackupSnapshot(snapId);
-      notify(`Restored ${restoredCount} records from daily auto-backup snapshot.`);
+      notify(
+        tr(
+          lang,
+          `Restored ${restoredCount} records from daily auto-backup snapshot.`,
+          `दैनिक ऑटो-बैकअप स्नैपशॉट से ${restoredCount} रिकॉर्ड पुनर्स्थापित किए गए।`
+        )
+      );
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to restore snapshot.');
+      notify(
+        err instanceof Error
+          ? err.message
+          : tr(lang, 'Failed to restore snapshot.', 'स्नैपशॉट पुनर्स्थापित करने में विफल।')
+      );
     }
   };
 
@@ -237,14 +300,26 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
       ...settings,
       syncConfig: { ...settings.syncConfig, autoBackupOnExit: next },
     });
-    notify(`Auto-Backup Snapshot on Exit ${next ? 'ENABLED' : 'DISABLED'}.`);
+    notify(
+      tr(
+        lang,
+        `Auto-Backup Snapshot on Exit ${next ? 'ENABLED' : 'DISABLED'}.`,
+        `बाहर निकलते समय ऑटो-बैकअप ${next ? 'सक्रिय' : 'बंद'} किया गया।`
+      )
+    );
   };
 
   // 4. Save Firm & Security Settings
   const handleSaveFirmAndSecurity = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeUser.canManageSettings) {
-      notify('Only Owner / Admin can modify Firm & Security settings.');
+      notify(
+        tr(
+          lang,
+          'Only Owner / Admin can modify Firm & Security settings.',
+          'केवल मालिक ही फर्म और सुरक्षा सेटिंग्स बदल सकते हैं।'
+        )
+      );
       return;
     }
     const cleanDevPrefix =
@@ -275,7 +350,13 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
       },
     });
     setDeviceVoucherPrefix(normalizedDevPrefix);
-    notify('Firm settings, Counter Prefix, Data Freeze lock & Sync configuration saved.');
+    notify(
+      tr(
+        lang,
+        'Firm settings, Counter Prefix, Data Freeze lock & Sync configuration saved.',
+        'फर्म सेटिंग्स, काउंटर उपसर्ग, तिथि लॉक और सिंक सेटिंग्स सहेजी गईं।'
+      )
+    );
   };
 
   // 5. Add New Company / Financial Year
@@ -298,7 +379,13 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
     });
     setNewFirmName('');
     setNewFirmGstin('');
-    notify(`Added company "${firm.firmName}" (${firm.financialYear}). Switch from top bar.`);
+    notify(
+      tr(
+        lang,
+        `Added company "${firm.firmName}" (${firm.financialYear}). Switch from top bar.`,
+        `फर्म "${firm.firmName}" (${formatFinancialYear(lang, firm.financialYear)}) जोड़ी गई। ऊपर से बदलें।`
+      )
+    );
   };
 
   const handleSwitchFirm = async (firmId: string) => {
@@ -316,7 +403,13 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
     });
     setFirmName(f.firmName);
     setGstin(f.gstin);
-    notify(`Switched active company to ${f.firmName} (${f.financialYear}).`);
+    notify(
+      tr(
+        lang,
+        `Switched active company to ${f.firmName} (${f.financialYear}).`,
+        `सक्रिय फर्म बदली गई: ${translateFirmName(lang, f.firmName, f.firmNameHi)} (${formatFinancialYear(lang, f.financialYear)})।`
+      )
+    );
   };
 
   // 6. Cloud / Supabase / LAN Sync
@@ -339,7 +432,10 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
         } else {
           await autoSync.syncNow();
         }
-        notify(autoSync.lastMessage || 'Supabase live sync completed.');
+        notify(
+          autoSync.lastMessage ||
+            tr(lang, 'Live cloud sync completed.', 'लाइव क्लाउड सिंक पूर्ण हुआ।')
+        );
         return;
       }
       const res = await runRemoteSync(cfg, syncEvents, autoSync.profile?.google_sub);
@@ -370,7 +466,13 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
     a.download = `KhataPanna_Encrypted_${todayISO()}.kpenc.json`;
     a.click();
     URL.revokeObjectURL(url);
-    notify(`AES-256-GCM encrypted backup exported (${syncEvents.length} event envelopes).`);
+    notify(
+      tr(
+        lang,
+        `AES-256-GCM encrypted backup exported (${syncEvents.length} event envelopes).`,
+        `सुरक्षित एन्क्रिप्टेड बैकअप निर्यात किया गया (${syncEvents.length} रिकॉर्ड)।`
+      )
+    );
   };
 
   const handleEncryptedImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -381,9 +483,21 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
       const events = await decryptBackupPayload(text, passphrase || 'KhataPanna@2026');
       const { toApplyLocally } = mergeSyncEnvelopes(syncEvents, events);
       const applied = await applyIncomingEnvelopes(toApplyLocally);
-      notify(`Decrypted & merged ${applied} records from backup file.`);
+      notify(
+        tr(
+          lang,
+          `Decrypted & merged ${applied} records from backup file.`,
+          `बैकअप फ़ाइल से ${applied} रिकॉर्ड सफलतापूर्वक पुनर्स्थापित किए गए।`
+        )
+      );
     } catch (err) {
-      notify(`Decryption failed: ${err instanceof Error ? err.message : 'Wrong passphrase or corrupt file'}`);
+      notify(
+        tr(
+          lang,
+          `Decryption failed: ${err instanceof Error ? err.message : 'Wrong passphrase or corrupt file'}`,
+          `बैकअप खुल नहीं सका: गलत पासवर्ड या क्षतिग्रस्त फ़ाइल।`
+        )
+      );
     } finally {
       e.target.value = '';
     }
@@ -398,27 +512,49 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
     a.download = `KhataPanna_AndroidRoom_${todayISO()}.sql`;
     a.click();
     URL.revokeObjectURL(url);
-    notify('Exported Android Room compatible SQLite .sql dump.');
+    notify(
+      tr(
+        lang,
+        'Exported Android Room compatible SQLite .sql dump.',
+        'एंड्रॉइड संगत डेटाबेस बैकअप फ़ाइल निर्यात की गई।'
+      )
+    );
   };
 
   return (
     <div className="flex flex-col h-full bg-[#F1F5F9] text-slate-900 overflow-auto p-3 space-y-3">
-      {/* Status Banner */}
-      <div className="bg-white border border-[#CBD5E1] rounded px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-3 text-xs">
-          <span className="font-bold text-slate-900 flex items-center gap-1.5">
-            <Database className="w-4 h-4 text-[#047857]" />
-            <span>IndexedDB Event Store ({syncEvents.length} Total · {pendingEvents.length} Pending)</span>
-          </span>
-          <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-slate-100 border border-[#CBD5E1]">
-            Device: {settings.deviceId}
-          </span>
+      {/* Status Banner & Consistent Local Event Store Queue */}
+      <div className="bg-white border border-[#CBD5E1] rounded overflow-hidden">
+        <div className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 border-b border-[#CBD5E1]">
+          <div className="flex items-center gap-3 text-xs flex-wrap">
+            <span className="font-bold text-slate-900 flex items-center gap-1.5">
+              <Database className="w-4 h-4 text-[#047857]" />
+              <span data-testid="local-event-store-summary">
+                {tr(
+                  lang,
+                  `Local Event Store (${syncEvents.length} Total · ${autoSync.queuedItems.length} Pending)`,
+                  `स्थानीय डेटा भंडार (${syncEvents.length} कुल · ${autoSync.queuedItems.length} लंबित)`
+                )}
+              </span>
+            </span>
+            <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-slate-100 border border-[#CBD5E1]">
+              {tr(lang, 'Device:', 'डिवाइस:')} {settings.deviceId}
+            </span>
+          </div>
+          {statusMsg && (
+            <span className="px-2.5 py-0.5 rounded bg-[#ECFDF5] border border-emerald-300 text-[#047857] text-xs font-semibold">
+              {statusMsg}
+            </span>
+          )}
         </div>
-        {statusMsg && (
-          <span className="px-2.5 py-0.5 rounded bg-[#ECFDF5] border border-emerald-300 text-[#047857] text-xs font-semibold">
-            {statusMsg}
-          </span>
-        )}
+        <div className="p-2.5 bg-slate-50/70" data-testid="local-event-store-queue">
+          <SyncQueueTable
+            lang={lang}
+            queuedItems={autoSync.queuedItems}
+            onDeleteItem={autoSync.removeQueuedItem}
+            compact
+          />
+        </div>
       </div>
 
       {/* MULTI-USER GOOGLE ACCOUNT & LIVE SUPABASE SHOP SYNC */}
@@ -426,7 +562,13 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
         <div className="space-y-1 min-w-0">
           <div className="flex items-center gap-2 text-xs font-bold uppercase text-slate-900">
             <Cloud className="w-4 h-4 text-[#047857]" />
-            <span>Multi-User Shop Account &amp; Live Billing Sync (Personal @gmail.com)</span>
+            <span>
+              {tr(
+                lang,
+                'Multi-User Shop Account & Live Billing Sync',
+                'बहु-उपयोगकर्ता दुकान खाता व लाइव बिलिंग सिंक'
+              )}
+            </span>
           </div>
           {autoSync.profile ? (
             <div className="text-xs text-slate-600 flex flex-wrap items-center gap-2">
@@ -436,21 +578,33 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
               </span>
               {autoSync.membership && (
                 <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-[#ECFDF5] border border-emerald-300 text-[#047857] font-bold">
-                  {autoSync.membership.shop_name} · {SHOP_ROLE_LABELS[autoSync.membership.role].en} ({autoSync.membership.device_prefix})
+                  {autoSync.membership.shop_name} ·{' '}
+                  {lang === 'hi'
+                    ? SHOP_ROLE_LABELS[autoSync.membership.role].hi
+                    : SHOP_ROLE_LABELS[autoSync.membership.role].en}{' '}
+                  ({autoSync.membership.device_prefix})
                 </span>
               )}
               <span className="font-mono text-[11px] text-slate-600">
-                {autoSync.pendingCount} queued ·{' '}
+                {autoSync.pendingCount} {tr(lang, 'queued', 'कतार में')} ·{' '}
                 {autoSync.isOnline && autoSync.isSupabaseConfigured
-                  ? 'Live Realtime active'
-                  : 'Offline Dexie.js mode'}
+                  ? tr(lang, 'Live Realtime active', 'लाइव रियलटाइम सक्रिय')
+                  : tr(lang, 'Offline local mode', 'ऑफ़लाइन स्थानीय मोड')}
               </span>
             </div>
           ) : (
             <p className="text-xs text-slate-600">
               {autoSync.isSupabaseConfigured
-                ? 'Sign in with your personal @gmail.com to create your Shop as Owner or join a shop with a 6-character invite code for live multi-counter billing sync.'
-                : 'Running in 100% offline local Dexie.js mode. Add VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY in your environment to activate Google Sign-In and live multi-device sync.'}
+                ? tr(
+                    lang,
+                    'Sign in with your personal Google account to create your Shop as Owner or join a shop with a 6-character invite code for live multi-counter billing sync.',
+                    'मालिक के रूप में अपनी दुकान बनाने या 6-अक्षरी आमंत्रण कोड से जुड़ने और लाइव मल्टी-काउंटर बिलिंग सिंक के लिए अपने गूगल खाते से साइन इन करें।'
+                  )
+                : tr(
+                    lang,
+                    'Running in 100% offline local database mode. Configure cloud sync keys in the environment to activate Google Sign-In and live multi-device sync.',
+                    '100% ऑफ़लाइन स्थानीय डेटाबेस मोड में चल रहा है। गूगल साइन-इन और लाइव मल्टी-डिवाइस सिंक चालू करने के लिए क्लाउड कुंजियाँ सेट करें।'
+                  )}
             </p>
           )}
           {autoSync.authError && (
@@ -468,14 +622,18 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
                 className="h-[34px] px-3.5 rounded bg-white hover:bg-slate-50 border border-[#CBD5E1] text-slate-900 text-xs font-semibold inline-flex items-center gap-2 shadow-xs disabled:opacity-60"
               >
                 <GoogleGLogo className="w-4 h-4" />
-                <span>{autoSync.isSigningIn ? 'Connecting...' : 'Sign in with Google'}</span>
+                <span>
+                  {autoSync.isSigningIn
+                    ? tr(lang, 'Connecting...', 'जुड़ रहा है...')
+                    : tr(lang, 'Sign in with Google', 'गूगल से साइन इन करें')}
+                </span>
               </button>
               <button
                 type="button"
                 onClick={autoSync.openOnboardingModal}
                 className="h-[34px] px-3 rounded bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-semibold"
               >
-                Create / Join Shop
+                {tr(lang, 'Create / Join Shop', 'दुकान बनाएँ / जुड़ें')}
               </button>
             </>
           ) : (
@@ -489,14 +647,14 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
                 <RefreshCw
                   className={`w-3.5 h-3.5 ${autoSync.syncState === 'syncing' ? 'animate-spin' : ''}`}
                 />
-                <span>Sync Now</span>
+                <span>{tr(lang, 'Sync Now', 'अभी सिंक करें')}</span>
               </button>
               <button
                 type="button"
                 onClick={() => void autoSync.signOut()}
                 className="h-[34px] px-3 rounded border border-[#CBD5E1] bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold"
               >
-                Sign Out
+                {tr(lang, 'Sign Out', 'साइन आउट')}
               </button>
             </>
           )}
@@ -505,6 +663,7 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
 
       {/* STAFF & COUNTER ACCESS (UNLIMITED INVITE CODES + LIVE PERMISSION SWITCHES) */}
       <StaffAccessPanel
+        lang={lang}
         settings={settings}
         shopRole={shopRole}
         permissions={permissions}
@@ -518,16 +677,26 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
           <div className="flex items-center justify-between border-b border-[#CBD5E1] pb-2">
             <div className="flex items-center gap-1.5 text-xs font-bold uppercase text-slate-900">
               <Usb className="w-4 h-4 text-amber-600" />
-              <span>Portable Pen-Drive Mode — Delta Merge & Verified Auto-Wipe</span>
+              <span>
+                {tr(
+                  lang,
+                  'Portable Pen-Drive Mode — Delta Merge & Verified Auto-Wipe',
+                  'पोर्टेबल पेन-ड्राइव मोड — डेल्टा मर्ज व सुरक्षित ऑटो-वाइप'
+                )}
+              </span>
             </div>
             {lastPenDriveChecksum && (
               <span className="text-[10px] font-mono bg-amber-50 border border-amber-300 text-amber-800 px-1.5 py-0.5 rounded">
-                CRC: {lastPenDriveChecksum}
+                {tr(lang, 'CRC:', 'कोड:')} {lastPenDriveChecksum}
               </span>
             )}
           </div>
           <p className="text-xs text-slate-600">
-            Carry accounts between Shop PC, Home Laptop, or CA Office on a USB Pen-Drive with zero internet. Checksum verification guarantees lossless LWW merging.
+            {tr(
+              lang,
+              'Carry accounts between Shop PC, Home Laptop, or CA Office on a USB Pen-Drive with zero internet. Checksum verification guarantees lossless merging.',
+              'बिना इंटरनेट के यूएसबी पेन-ड्राइव से दुकान के कंप्यूटर, घर के लैपटॉप या सीए ऑफिस के बीच खाते ले जाएँ। सत्यापन कोड से सुरक्षित मर्ज सुनिश्चित होता है।'
+            )}
           </p>
           <div className="space-y-1.5 text-xs">
             <label className="flex items-center gap-2">
@@ -537,7 +706,13 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
                 onChange={(e) => setOnlyPendingDelta(e.target.checked)}
                 className="w-4 h-4 rounded"
               />
-              <span>Export Only New/Modified Pending Events ({pendingEvents.length} events)</span>
+              <span>
+                {tr(
+                  lang,
+                  `Export Only New/Modified Pending Events (${pendingEvents.length} events)`,
+                  `केवल नई/संशोधित लंबित प्रविष्टियाँ निर्यात करें (${pendingEvents.length})`
+                )}
+              </span>
             </label>
             <label className="flex items-center gap-2 text-[#B91C1C] font-medium">
               <input
@@ -546,7 +721,13 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
                 onChange={(e) => setAutoWipeAfterExport(e.target.checked)}
                 className="w-4 h-4 rounded"
               />
-              <span>Auto-Wipe Transferred Pending Queue After Verified Export</span>
+              <span>
+                {tr(
+                  lang,
+                  'Auto-Wipe Transferred Pending Queue After Verified Export',
+                  'सत्यापित निर्यात के बाद लंबित कतार स्वतः साफ़ करें'
+                )}
+              </span>
             </label>
             <label className="flex items-center gap-2 text-[#047857] font-medium">
               <input
@@ -555,11 +736,17 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
                 onChange={toggleAutoBackupOnExit}
                 className="w-4 h-4 rounded"
               />
-              <span>Auto-Backup Local Snapshot on Browser Exit</span>
+              <span>
+                {tr(
+                  lang,
+                  'Auto-Backup Local Snapshot on Browser Exit',
+                  'ब्राउज़र बंद करते समय स्थानीय स्नैपशॉट स्वतः सहेजें'
+                )}
+              </span>
             </label>
             {lastExitBackupTime && (
               <div className="text-[11px] font-mono text-slate-500 pl-6">
-                Last auto-exit snapshot saved: {lastExitBackupTime}
+                {tr(lang, 'Last auto-exit snapshot saved:', 'अंतिम ऑटो-बैकअप सहेजा गया:')} {lastExitBackupTime}
               </div>
             )}
           </div>
@@ -569,14 +756,14 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
               className="h-[34px] px-3 rounded bg-[#0F172A] text-white text-xs font-semibold flex items-center gap-1.5 hover:bg-slate-800"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Export USB Delta (.rokad-sync.json)</span>
+              <span>{tr(lang, 'Export USB Delta', 'पेन-ड्राइव डेल्टा निर्यात करें')}</span>
             </button>
             <button
               onClick={() => penDriveInputRef.current?.click()}
               className="h-[34px] px-3 rounded bg-[#047857] text-white text-xs font-semibold flex items-center gap-1.5 hover:bg-emerald-800"
             >
               <Upload className="w-3.5 h-3.5" />
-              <span>Verify & Merge USB Delta</span>
+              <span>{tr(lang, 'Verify & Merge USB Delta', 'पेन-ड्राइव डेल्टा सत्यापित व मर्ज करें')}</span>
             </button>
             <input
               ref={penDriveInputRef}
@@ -593,7 +780,9 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
           <div className="flex items-center justify-between border-b border-[#CBD5E1] pb-2">
             <div className="flex items-center gap-1.5 text-xs font-bold uppercase text-slate-900">
               <Shield className="w-4 h-4 text-[#0F172A]" />
-              <span>User Roles, PIN Lock & Data Freezing</span>
+              <span>
+                {tr(lang, 'User Roles, PIN Lock & Data Freezing', 'उपयोगकर्ता भूमिकाएँ, पिन लॉक व डेटा फ्रीज़')}
+              </span>
             </div>
             <label className="flex items-center gap-1.5 text-xs font-semibold">
               <input
@@ -601,42 +790,48 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
                 checked={settings.requirePinLock}
                 onChange={async (e) => {
                   if (!activeUser.canManageSettings) {
-                    notify('Only Owner can toggle PIN lock.');
+                    notify(tr(lang, 'Only Owner can toggle PIN lock.', 'केवल मालिक ही पिन लॉक बदल सकते हैं।'));
                     return;
                   }
                   await saveSettings({ ...settings, requirePinLock: e.target.checked });
-                  notify(`PIN Lock ${e.target.checked ? 'Enabled' : 'Disabled'}.`);
+                  notify(
+                    tr(
+                      lang,
+                      `PIN Lock ${e.target.checked ? 'Enabled' : 'Disabled'}.`,
+                      `पिन लॉक ${e.target.checked ? 'चालू' : 'बंद'} किया गया।`
+                    )
+                  );
                 }}
                 className="w-4 h-4 rounded"
               />
               <Lock className="w-3.5 h-3.5" />
-              <span>Require PIN on Switch</span>
+              <span>{tr(lang, 'Require PIN on Switch', 'बदलते समय पिन अनिवार्य')}</span>
             </label>
           </div>
           <table className="w-full text-xs border border-[#CBD5E1]">
             <thead>
               <tr className="bg-slate-100 border-b border-[#CBD5E1] h-[30px]">
-                <th className="text-left px-2 border-r border-[#CBD5E1]">User / Role</th>
-                <th className="text-center px-2 border-r border-[#CBD5E1]">PIN</th>
-                <th className="text-center px-2 border-r border-[#CBD5E1]">Rights</th>
-                <th className="text-center px-2">Active</th>
+                <th className="text-left px-2 border-r border-[#CBD5E1]">{tr(lang, 'User / Role', 'उपयोगकर्ता / भूमिका')}</th>
+                <th className="text-center px-2 border-r border-[#CBD5E1]">{tr(lang, 'PIN', 'पिन')}</th>
+                <th className="text-center px-2 border-r border-[#CBD5E1]">{tr(lang, 'Rights', 'अधिकार')}</th>
+                <th className="text-center px-2">{tr(lang, 'Active', 'स्थिति')}</th>
               </tr>
             </thead>
             <tbody>
               {settings.users.map((u) => (
                 <tr key={u.id} className="h-[34px] border-b border-[#CBD5E1]">
                   <td className="px-2 border-r border-[#CBD5E1]">
-                    <div className="font-semibold">{u.name}</div>
-                    <div className="text-[10px] text-slate-500">{u.role}</div>
+                    <div className="font-semibold">{translateLocalUserName(lang, u.name)}</div>
+                    <div className="text-[10px] text-slate-500">{translateLocalRole(u.role)}</div>
                   </td>
                   <td className="px-2 text-center font-mono border-r border-[#CBD5E1]">{u.pin}</td>
                   <td className="px-2 text-center text-[10px] font-mono border-r border-[#CBD5E1]">
                     {[
-                      u.canCreate && 'ADD',
-                      u.canEdit && 'EDT',
-                      u.canDelete && 'DEL',
-                      u.canViewReports && 'RPT',
-                      u.canManageSettings && 'ADM',
+                      u.canCreate && tr(lang, 'ADD', 'जोड़ें'),
+                      u.canEdit && tr(lang, 'EDT', 'बदलें'),
+                      u.canDelete && tr(lang, 'DEL', 'हटाएँ'),
+                      u.canViewReports && tr(lang, 'RPT', 'रिपोर्ट'),
+                      u.canManageSettings && tr(lang, 'ADM', 'प्रबंध'),
                     ]
                       .filter(Boolean)
                       .join('·')}
@@ -644,14 +839,14 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
                   <td className="px-2 text-center">
                     {u.id === activeUser.id ? (
                       <span className="px-2 py-0.5 rounded bg-[#ECFDF5] text-[#047857] font-bold text-[10px]">
-                        ACTIVE
+                        {tr(lang, 'ACTIVE', 'सक्रिय')}
                       </span>
                     ) : (
                       <button
                         onClick={() => onSwitchUser(u.id)}
                         className="px-2 py-0.5 rounded border border-[#CBD5E1] bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold"
                       >
-                        Switch
+                        {tr(lang, 'Switch', 'बदलें')}
                       </button>
                     )}
                   </td>
@@ -665,11 +860,15 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
         <form onSubmit={handleSaveFirmAndSecurity} className="bg-white border border-[#CBD5E1] rounded p-3 space-y-2.5">
           <div className="flex items-center gap-1.5 text-xs font-bold uppercase text-slate-900 border-b border-[#CBD5E1] pb-2">
             <Cloud className="w-4 h-4 text-slate-700" />
-            <span>Firm Profile, Data Freeze Lock & Cloud/LAN Sync</span>
+            <span>
+              {tr(lang, 'Firm Profile, Data Freeze Lock & Cloud/LAN Sync', 'फर्म विवरण, तिथि लॉक व क्लाउड/लैन सिंक')}
+            </span>
           </div>
           <div className="grid grid-cols-2 gap-2">
             <div>
-              <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Firm Name</label>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                {tr(lang, 'Firm Name', 'फर्म का नाम')}
+              </label>
               <input
                 type="text"
                 value={firmName}
@@ -678,7 +877,9 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
               />
             </div>
             <div>
-              <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">GSTIN</label>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                {tr(lang, 'GSTIN', 'जीएसटी नंबर')}
+              </label>
               <input
                 type="text"
                 value={gstin}
@@ -687,7 +888,9 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
               />
             </div>
             <div>
-              <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">UPI ID (Invoice QR)</label>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                {tr(lang, 'UPI ID (Invoice QR)', 'यूपीआई आईडी (बिल क्यूआर)')}
+              </label>
               <input
                 type="text"
                 value={upiId}
@@ -696,7 +899,9 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
               />
             </div>
             <div>
-              <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Opening Cash (₹)</label>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                {tr(lang, 'Opening Cash (₹)', 'प्रारंभिक नकद शेष (₹)')}
+              </label>
               <input
                 type="number"
                 value={openingCash}
@@ -706,7 +911,11 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
             </div>
             <div className="col-span-2 bg-amber-50/60 border border-amber-300 rounded p-2">
               <label className="block text-[11px] font-bold text-amber-900 mb-0.5">
-                Data Freezing Date Lock (Blocks Edit/Delete/Create on or before this date)
+                {tr(
+                  lang,
+                  'Data Freezing Date Lock (Blocks Edit/Delete/Create on or before this date)',
+                  'डेटा फ्रीज़ तिथि लॉक (इस तिथि या इससे पहले की प्रविष्टियों में बदलाव रोकता है)'
+                )}
               </label>
               <div className="flex items-center gap-2">
                 <input
@@ -721,42 +930,54 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
                     onClick={() => setFreezeDate('')}
                     className="text-xs text-[#B91C1C] font-semibold underline"
                   >
-                    Clear Lock
+                    {tr(lang, 'Clear Lock', 'लॉक हटाएँ')}
                   </button>
                 )}
               </div>
             </div>
             <div>
               <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
-                Device Bill Prefix (Collision-Free)
+                {tr(lang, 'Device Bill Prefix (Collision-Free)', 'डिवाइस बिल उपसर्ग (अद्वितीय)')}
               </label>
               <input
                 type="text"
                 maxLength={6}
                 value={deviceVoucherPrefix}
                 onChange={(e) => setDeviceVoucherPrefix(e.target.value.toUpperCase())}
-                placeholder="OWN- / C1- / C2- / ACC-"
+                placeholder={tr(lang, 'OWN- / C1- / C2-', 'उदा. का1- / का2-')}
                 className="w-full h-[34px] px-2 text-xs font-mono uppercase border border-[#CBD5E1] rounded"
               />
             </div>
             <div>
-              <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">Sync Backend</label>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                {tr(lang, 'Sync Backend', 'सिंक माध्यम')}
+              </label>
               <select
                 value={provider}
                 onChange={(e) => setProvider(e.target.value as SyncConfig['provider'])}
                 className="w-full h-[34px] px-2 text-xs border border-[#CBD5E1] rounded bg-white"
               >
-                <option value="supabase">Supabase Realtime (Default — Env Configured)</option>
-                <option value="pocketbase">Self-Hosted PocketBase (HTTP + SSE)</option>
-                <option value="lan_peer">Local Wi-Fi LAN Peer (Android/PC)</option>
-                <option value="none">100% Offline Only (Dexie.js)</option>
+                <option value="supabase">
+                  {tr(lang, 'Live Cloud Realtime (Default)', 'लाइव क्लाउड रियलटाइम (डिफ़ॉल्ट)')}
+                </option>
+                <option value="pocketbase">
+                  {tr(lang, 'Self-Hosted Private Server', 'स्व-होस्टेड निजी सर्वर')}
+                </option>
+                <option value="lan_peer">
+                  {tr(lang, 'Local Wi-Fi LAN Peer (Mobile/PC)', 'स्थानीय वाई-फ़ाई नेटवर्क (मोबाइल/कंप्यूटर)')}
+                </option>
+                <option value="none">
+                  {tr(lang, '100% Offline Only (Local Storage)', '100% केवल ऑफ़लाइन (स्थानीय भंडारण)')}
+                </option>
               </select>
             </div>
             {provider !== 'supabase' && provider !== 'none' && (
               <>
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
-                    {provider === 'lan_peer' ? 'LAN Peer URL' : 'Server Endpoint URL'}
+                    {provider === 'lan_peer'
+                      ? tr(lang, 'LAN Peer Address', 'स्थानीय नेटवर्क पता')
+                      : tr(lang, 'Server Endpoint Address', 'सर्वर पता')}
                   </label>
                   <input
                     type="text"
@@ -764,12 +985,14 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
                     onChange={(e) =>
                       provider === 'lan_peer' ? setLanPeerUrl(e.target.value) : setEndpointUrl(e.target.value)
                     }
-                    placeholder={provider === 'lan_peer' ? 'http://192.168.1.42:8787' : 'https://pb.yourshop.in'}
+                    placeholder={provider === 'lan_peer' ? 'http://192.168.1.42:8787' : 'https://...'}
                     className="w-full h-[34px] px-2 text-xs font-mono border border-[#CBD5E1] rounded"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">API Key / Auth Token (Optional)</label>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                    {tr(lang, 'API Key / Auth Token (Optional)', 'एपीआई कुंजी / टोकन (वैकल्पिक)')}
+                  </label>
                   <input
                     type="password"
                     value={apiKeyOrToken}
@@ -787,7 +1010,13 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
                   onChange={(e) => setAutoSyncEnabled(e.target.checked)}
                   className="w-3.5 h-3.5 rounded"
                 />
-                <span>Continuous Auto-Sync (1.5s write push + 30s background poll)</span>
+                <span>
+                  {tr(
+                    lang,
+                    'Continuous Auto-Sync (1.5s write push + 30s background check)',
+                    'निरंतर ऑटो-सिंक (तुरंत अपलोड + हर 30 सेकंड जांच)'
+                  )}
+                </span>
               </label>
               {(provider === 'supabase' || provider === 'pocketbase') && (
                 <label className="inline-flex items-center gap-1.5 font-medium text-[#047857] cursor-pointer">
@@ -797,7 +1026,7 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
                     onChange={(e) => setRealtimeEnabled(e.target.checked)}
                     className="w-3.5 h-3.5 rounded"
                   />
-                  <span>Sub-Second Realtime Push/Pull</span>
+                  <span>{tr(lang, 'Sub-Second Realtime Push/Pull', 'तत्काल रियलटाइम सिंक')}</span>
                 </label>
               )}
             </div>
@@ -807,7 +1036,7 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
               type="submit"
               className="h-[34px] px-3 rounded bg-[#0F172A] text-white text-xs font-semibold hover:bg-slate-800"
             >
-              Save Settings & Freeze Lock
+              {tr(lang, 'Save Settings & Freeze Lock', 'सेटिंग्स व तिथि लॉक सहेजें')}
             </button>
             <button
               type="button"
@@ -816,7 +1045,7 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
               className="h-[34px] px-3 rounded bg-[#047857] text-white text-xs font-semibold hover:bg-emerald-800 flex items-center gap-1.5"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-              <span>Run Live Sync</span>
+              <span>{tr(lang, 'Run Live Sync', 'लाइव सिंक चलाएँ')}</span>
             </button>
           </div>
         </form>
@@ -827,7 +1056,7 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
           <div className="bg-white border border-[#CBD5E1] rounded p-3 space-y-2">
             <div className="flex items-center gap-1.5 text-xs font-bold uppercase text-slate-900 border-b border-[#CBD5E1] pb-1.5">
               <Building2 className="w-4 h-4 text-slate-700" />
-              <span>Multi-Company & Financial Year Manager</span>
+              <span>{tr(lang, 'Multi-Company & Financial Year Manager', 'बहु-फर्म व वित्तीय वर्ष प्रबंधक')}</span>
             </div>
             <div className="space-y-1">
               {settings.firms.map((f) => (
@@ -840,19 +1069,21 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
                   }`}
                 >
                   <div>
-                    <div className="font-semibold">{f.firmName}</div>
+                    <div className="font-semibold">{translateFirmName(lang, f.firmName, f.firmNameHi)}</div>
                     <div className="font-mono text-[10px] text-slate-500">
-                      {f.financialYear} · GSTIN: {f.gstin || 'Unregistered'}
+                      {formatFinancialYear(lang, f.financialYear)} · {tr(lang, 'GSTIN:', 'जीएसटी:')} {f.gstin || tr(lang, 'Unregistered', 'अपंजीकृत')}
                     </div>
                   </div>
                   {f.id === settings.activeFirmId ? (
-                    <span className="text-[10px] font-bold text-[#047857]">ACTIVE</span>
+                    <span className="text-[10px] font-bold text-[#047857]">
+                      {tr(lang, 'ACTIVE', 'सक्रिय')}
+                    </span>
                   ) : (
                     <button
                       onClick={() => handleSwitchFirm(f.id)}
                       className="px-2 py-1 rounded bg-white border border-[#CBD5E1] text-[11px] font-semibold hover:bg-slate-100"
                     >
-                      Open Firm
+                      {tr(lang, 'Open Firm', 'फर्म खोलें')}
                     </button>
                   )}
                 </div>
@@ -861,14 +1092,14 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
             <form onSubmit={handleAddCompanyFirm} className="grid grid-cols-3 gap-1.5 pt-1">
               <input
                 type="text"
-                placeholder="New Firm Name"
+                placeholder={tr(lang, 'New Firm Name', 'नई फर्म का नाम')}
                 value={newFirmName}
                 onChange={(e) => setNewFirmName(e.target.value)}
                 className="h-[32px] px-2 text-xs border border-[#CBD5E1] rounded"
               />
               <input
                 type="text"
-                placeholder="FY 2026-27"
+                placeholder={tr(lang, 'FY 2026-27', '2026-27')}
                 value={newFirmFy}
                 onChange={(e) => setNewFirmFy(e.target.value)}
                 className="h-[32px] px-2 text-xs font-mono border border-[#CBD5E1] rounded"
@@ -878,7 +1109,7 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
                 className="h-[32px] px-2 rounded bg-[#0F172A] text-white text-xs font-semibold flex items-center justify-center gap-1"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Add Firm</span>
+                <span>{tr(lang, 'Add Firm', 'फर्म जोड़ें')}</span>
               </button>
             </form>
           </div>
@@ -887,14 +1118,16 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
           <div className="bg-white border border-[#CBD5E1] rounded p-3 space-y-2">
             <div className="flex items-center gap-1.5 text-xs font-bold uppercase text-slate-900 border-b border-[#CBD5E1] pb-1.5">
               <KeyRound className="w-4 h-4 text-slate-700" />
-              <span>AES-256 Encrypted Backup & Android Room SQLite Dump</span>
+              <span>
+                {tr(lang, 'AES-256 Encrypted Backup & Android SQLite Dump', 'एन्क्रिप्टेड बैकअप व एंड्रॉइड डेटाबेस फ़ाइल')}
+              </span>
             </div>
             <div className="flex items-center gap-2">
               <input
                 type="password"
                 value={passphrase}
                 onChange={(e) => setPassphrase(e.target.value)}
-                placeholder="Backup Encryption Passphrase"
+                placeholder={tr(lang, 'Backup Encryption Passphrase', 'बैकअप एन्क्रिप्शन पासवर्ड')}
                 className="flex-1 h-[34px] px-2 text-xs font-mono border border-[#CBD5E1] rounded"
               />
             </div>
@@ -904,21 +1137,21 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
                 className="h-[32px] px-3 rounded bg-[#0F172A] text-white text-xs font-semibold flex items-center gap-1.5"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>Encrypted JSON</span>
+                <span>{tr(lang, 'Encrypted Backup', 'सुरक्षित बैकअप')}</span>
               </button>
               <button
                 onClick={() => backupInputRef.current?.click()}
                 className="h-[32px] px-3 rounded border border-[#CBD5E1] bg-slate-50 hover:bg-slate-100 text-xs font-semibold flex items-center gap-1.5"
               >
                 <Upload className="w-3.5 h-3.5" />
-                <span>Restore Backup</span>
+                <span>{tr(lang, 'Restore Backup', 'बैकअप पुनर्स्थापित करें')}</span>
               </button>
               <button
                 onClick={handleSqliteDump}
                 className="h-[32px] px-3 rounded border border-[#CBD5E1] bg-slate-50 hover:bg-slate-100 text-xs font-semibold flex items-center gap-1.5"
               >
                 <HardDrive className="w-3.5 h-3.5" />
-                <span>Android SQLite .sql</span>
+                <span>{tr(lang, 'Android SQLite Dump', 'एंड्रॉइड डेटाबेस फ़ाइल')}</span>
               </button>
               <input
                 ref={backupInputRef}
@@ -935,22 +1168,30 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
             <div className="flex items-center justify-between border-b border-[#CBD5E1] pb-1.5">
               <div className="flex items-center gap-1.5 text-xs font-bold uppercase text-slate-900">
                 <History className="w-4 h-4 text-[#047857]" />
-                <span>Automatic Daily Snapshots (Last 7 Days)</span>
+                <span>{tr(lang, 'Automatic Daily Snapshots (Last 7 Days)', 'स्वचालित दैनिक स्नैपशॉट (पिछले 7 दिन)')}</span>
               </div>
               <button
                 type="button"
                 onClick={handleTakeAutoSnapshotNow}
                 className="h-[26px] px-2.5 rounded bg-[#047857] hover:bg-emerald-800 text-white text-[11px] font-semibold"
               >
-                Take Snapshot Now
+                {tr(lang, 'Take Snapshot Now', 'अभी स्नैपशॉट लें')}
               </button>
             </div>
             <p className="text-[11px] text-slate-500">
-              Automatically captures a local Dexie snapshot whenever you close or switch away from the app (retains latest 7 daily snapshots).
+              {tr(
+                lang,
+                'Automatically captures a local snapshot whenever you close or switch away from the app (retains latest 7 daily snapshots).',
+                'ऐप बंद करते या बदलते समय स्वतः स्थानीय स्नैपशॉट सुरक्षित करता है (नवीनतम 7 दैनिक स्नैपशॉट सुरक्षित रहते हैं)।'
+              )}
             </p>
             {autoBackups.length === 0 ? (
               <div className="text-xs text-slate-500 py-2 text-center border border-dashed border-[#CBD5E1] rounded bg-slate-50">
-                No automatic daily snapshots stored yet. Click &ldquo;Take Snapshot Now&rdquo; or close tab to capture today&apos;s snapshot.
+                {tr(
+                  lang,
+                  'No automatic daily snapshots stored yet. Click "Take Snapshot Now" or close tab to capture today\'s snapshot.',
+                  'अभी कोई दैनिक स्नैपशॉट सुरक्षित नहीं है। आज का स्नैपशॉट लेने के लिए "अभी स्नैपशॉट लें" पर क्लिक करें।'
+                )}
               </div>
             ) : (
               <div className="space-y-1 max-h-[180px] overflow-auto">
@@ -963,11 +1204,14 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
                       <div className="font-mono font-bold text-slate-900">
                         {snap.date}{' '}
                         <span className="font-normal text-[10px] text-slate-500">
-                          ({new Date(snap.createdAt).toLocaleTimeString()})
+                          ({new Date(snap.createdAt).toLocaleTimeString(lang === 'hi' ? 'hi-IN' : 'en-IN')})
                         </span>
                       </div>
                       <div className="text-[10px] font-mono text-slate-600">
-                        {snap.recordCounts.invoices} bills · {snap.recordCounts.rokad} rokad · {snap.recordCounts.parties} parties · {snap.recordCounts.items} items
+                        {snap.recordCounts.invoices} {tr(lang, 'bills', 'बिल')} · {snap.recordCounts.rokad}{' '}
+                        {tr(lang, 'rokad', 'रोकड़')} · {snap.recordCounts.parties}{' '}
+                        {tr(lang, 'parties', 'पार्टी')} · {snap.recordCounts.items}{' '}
+                        {tr(lang, 'items', 'आइटम')}
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
@@ -975,19 +1219,19 @@ export const SyncSettingsView: React.FC<SyncSettingsViewProps> = ({
                         type="button"
                         onClick={() => handleDownloadAutoSnapshot(snap.id)}
                         className="h-[26px] px-2 rounded border border-[#CBD5E1] bg-white hover:bg-slate-100 text-[11px] font-semibold inline-flex items-center gap-1"
-                        title="Download Snapshot JSON"
+                        title={tr(lang, 'Download Snapshot File', 'स्नैपशॉट फ़ाइल डाउनलोड करें')}
                       >
                         <Download className="w-3 h-3" />
-                        <span>JSON</span>
+                        <span>{tr(lang, 'Save', 'सहेजें')}</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => void handleRestoreAutoSnapshot(snap.id)}
                         className="h-[26px] px-2 rounded bg-[#0F172A] hover:bg-slate-800 text-white text-[11px] font-semibold inline-flex items-center gap-1"
-                        title="Restore Snapshot"
+                        title={tr(lang, 'Restore Snapshot', 'स्नैपशॉट पुनर्स्थापित करें')}
                       >
                         <RotateCcw className="w-3 h-3" />
-                        <span>Restore</span>
+                        <span>{tr(lang, 'Restore', 'पुनर्स्थापित')}</span>
                       </button>
                     </div>
                   </div>

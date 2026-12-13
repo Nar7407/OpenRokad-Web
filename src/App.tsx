@@ -35,7 +35,16 @@ import {
   computeTrialBalance,
 } from './engine/accounting';
 import { runSmartMistakeFinder } from './engine/erpEngines';
-import { formatINR, todayISO } from './i18n/translations';
+import {
+  formatFinancialYear,
+  formatINR,
+  t,
+  todayISO,
+  tr,
+  translateFirmName,
+  translateLocalUserName,
+  translateRoleName,
+} from './i18n/translations';
 import type { AccountingNotation, Invoice, Language, UserRoleProfile } from './types/models';
 import { CompanySetupModal } from './components/CompanySetupModal';
 import { RokadPannaView } from './components/RokadPannaView';
@@ -85,7 +94,7 @@ const NAV_ITEMS: NavDef[] = [
   { id: 'purchase', labelEn: 'Purchase Bill', labelHi: 'खरीद बिल', shortcut: 'F3', icon: <ShoppingCart className="w-4 h-4 shrink-0" /> },
   { id: 'parties', labelEn: 'Parties & Takada', labelHi: 'पार्टी व तकादा', shortcut: 'F5', icon: <Users className="w-4 h-4 shrink-0" /> },
   { id: 'inventory', labelEn: 'Stock & Godown', labelHi: 'स्टॉक व गोदाम', icon: <Package className="w-4 h-4 shrink-0" /> },
-  { id: 'reports', labelEn: 'GST & Final A/c', labelHi: 'GST व फाइनल खाते', icon: <BarChart3 className="w-4 h-4 shrink-0" /> },
+  { id: 'reports', labelEn: 'GST & Final A/c', labelHi: 'जीएसटी व फाइनल खाते', icon: <BarChart3 className="w-4 h-4 shrink-0" /> },
   { id: 'tools', labelEn: 'Payroll & Tools', labelHi: 'वेतन व टूल्स', icon: <Wrench className="w-4 h-4 shrink-0" /> },
   { id: 'sync', labelEn: 'Sync & Pen-Drive', labelHi: 'सिंक व पेन-ड्राइव', icon: <Database className="w-4 h-4 shrink-0" /> },
 ];
@@ -225,6 +234,7 @@ export default function App() {
         closingCashToday: liveCashInHand,
         openUchantiCount: openUchanti.length,
         openUchantiTotal: openUchanti.reduce((s, u) => s + u.amountGiven, 0),
+        lang,
       }
     );
   }, [
@@ -237,6 +247,7 @@ export default function App() {
     partyBalances,
     trialBalance.isBalanced,
     liveCashInHand,
+    lang,
   ]);
 
   const openAndFocusTab = (id: ModuleId) => {
@@ -367,7 +378,13 @@ export default function App() {
     e.preventDefault();
     if (!settings || !pinTargetUser) return;
     if (pinInput.trim() !== pinTargetUser.pin) {
-      setPinError(`Invalid PIN for ${pinTargetUser.name}.`);
+      setPinError(
+        tr(
+          lang,
+          `Invalid PIN for ${pinTargetUser.name}.`,
+          `${translateLocalUserName(lang, pinTargetUser.name)} के लिए गलत पिन।`
+        )
+      );
       return;
     }
     await saveSettings({ ...settings, activeUserId: pinTargetUser.id });
@@ -396,15 +413,28 @@ export default function App() {
     if (!settings) return null;
 
     if (effectiveAccess.isRevoked && moduleId !== 'sync') {
+      const revokedShopName = translateFirmName(
+        lang,
+        autoSync.membership?.shop_name || settings.firmName,
+        settings.firmNameHi
+      );
       return (
         <div className="flex-1 bg-[#F1F5F9] flex items-center justify-center p-6">
           <div className="max-w-md w-full bg-white border border-red-300 rounded p-5 space-y-3 shadow-xs">
             <div className="flex items-center gap-2 text-[#B91C1C] font-bold text-sm">
               <Lock className="w-4 h-4 shrink-0" />
-              <span>Shop Access Revoked by Owner</span>
+              <span>{tr(lang, 'Shop Access Revoked by Owner', 'दुकान मालिक द्वारा पहुँच समाप्त की गई')}</span>
             </div>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Your access to <strong>{autoSync.membership?.shop_name || settings.firmName}</strong> has been revoked by the Shop Owner. Contact the Owner to restore access or sign out.
+              {lang === 'hi' ? (
+                <>
+                  <strong>{revokedShopName}</strong> के लिए आपकी पहुँच मालिक द्वारा हटा दी गई है। पुनः अनुमति हेतु मालिक से संपर्क करें या साइन आउट करें।
+                </>
+              ) : (
+                <>
+                  Your access to <strong>{revokedShopName}</strong> has been revoked by the Shop Owner. Contact the Owner to restore access or sign out.
+                </>
+              )}
             </p>
             <div className="flex items-center gap-2">
               <button
@@ -412,14 +442,14 @@ export default function App() {
                 onClick={() => openAndFocusTab('sync')}
                 className="h-[32px] px-3 rounded bg-[#0F172A] text-white text-xs font-semibold"
               >
-                Open Account &amp; Sync
+                {tr(lang, 'Open Account & Sync', 'खाता व सिंक खोलें')}
               </button>
               <button
                 type="button"
                 onClick={() => void autoSync.signOut()}
                 className="h-[32px] px-3 rounded border border-[#CBD5E1] bg-white text-slate-700 text-xs font-semibold"
               >
-                Sign Out
+                {tr(lang, 'Sign Out', 'साइन आउट')}
               </button>
             </div>
           </div>
@@ -427,14 +457,16 @@ export default function App() {
       );
     }
 
-    const moduleGuard = canAccessModule(moduleId, permissions, shopRole);
+    const moduleGuard = canAccessModule(moduleId, permissions, shopRole, lang);
     if (!moduleGuard.allowed) {
       return (
         <div className="flex-1 bg-[#F1F5F9] flex items-center justify-center p-6">
           <div className="max-w-md w-full bg-white border border-[#CBD5E1] rounded p-5 space-y-3 shadow-xs">
             <div className="flex items-center gap-2 text-slate-900 font-bold text-sm">
               <Lock className="w-4 h-4 text-[#D97706] shrink-0" />
-              <span>Restricted Module ({SHOP_ROLE_LABELS[shopRole].en})</span>
+              <span>
+                {tr(lang, 'Restricted Module', 'प्रतिबंधित अनुभाग')} ({SHOP_ROLE_LABELS[shopRole][lang]})
+              </span>
             </div>
             <p className="text-xs text-slate-600 leading-relaxed">{moduleGuard.reason}</p>
             <div className="flex items-center gap-2 pt-1">
@@ -443,14 +475,14 @@ export default function App() {
                 onClick={() => openAndFocusTab('sale')}
                 className="h-[32px] px-3 rounded bg-[#0F172A] text-white text-xs font-semibold"
               >
-                Go to Sales Billing (F2)
+                {tr(lang, 'Go to Sales Billing', 'बिक्री बिल खोलें')}
               </button>
               <button
                 type="button"
                 onClick={() => openAndFocusTab('rokad')}
                 className="h-[32px] px-3 rounded border border-[#CBD5E1] bg-white text-slate-700 text-xs font-semibold"
               >
-                Go to Rokad Panna (F4)
+                {tr(lang, 'Go to Rokad Panna', 'रोकड़ पन्ना खोलें')}
               </button>
             </div>
           </div>
@@ -604,7 +636,7 @@ export default function App() {
   if (!dbReady || !settings) {
     return (
       <div className="h-screen w-screen bg-[#F1F5F9] flex items-center justify-center text-slate-700 text-sm font-medium">
-        Loading Offline Bahi-Khata Ledger...
+        {t(lang, 'loadingLedger')}
       </div>
     );
   }
@@ -618,25 +650,29 @@ export default function App() {
           <button
             onClick={() => setMobileMenuOpen((v) => !v)}
             className="md:hidden p-1 rounded hover:bg-slate-800 text-slate-300 shrink-0"
-            title="Menu"
+            title={tr(lang, 'Menu', 'मेनू')}
           >
             <Menu className="w-4 h-4" />
           </button>
           <button
             onClick={() => setRailCollapsed((v) => !v)}
             className="hidden md:flex p-1 rounded hover:bg-slate-800 text-slate-300 shrink-0"
-            title={railCollapsed ? 'Expand Sidebar' : 'Collapse Sidebar'}
+            title={
+              railCollapsed
+                ? tr(lang, 'Expand Sidebar', 'साइडबार खोलें')
+                : tr(lang, 'Collapse Sidebar', 'साइडबार छोटा करें')
+            }
           >
             {railCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
           </button>
 
           <div className="flex items-center gap-1.5 min-w-0">
             <span className="font-bold text-sm tracking-tight text-amber-400 shrink-0">
-              {lang === 'hi' ? 'खाता पन्ना' : 'KhataPanna'}
+              {t(lang, 'appTitle')}
             </span>
             <span className="text-slate-600 hidden sm:inline shrink-0">|</span>
             <select
-              aria-label="Active Company"
+              aria-label={tr(lang, 'Active Company', 'सक्रिय फर्म')}
               value={
                 autoSync.availableShops.length > 0 && autoSync.membership
                   ? `shop:${autoSync.membership.shop_id}`
@@ -655,22 +691,22 @@ export default function App() {
               {autoSync.availableShops.length > 0
                 ? autoSync.availableShops.map((shop) => (
                     <option key={shop.shop_id} value={`shop:${shop.shop_id}`}>
-                      {shop.shop_name} ({shop.role === 'OWNER' ? 'Owner' : shop.role})
+                      {translateFirmName(lang, shop.shop_name)} ({translateRoleName(lang, shop.role)})
                     </option>
                   ))
                 : settings.firms.map((f) => (
                     <option key={f.id} value={f.id}>
-                      {lang === 'hi' ? f.firmNameHi : f.firmName}
+                      {translateFirmName(lang, f.firmName, f.firmNameHi)}
                     </option>
                   ))}
             </select>
             {settings.gstin && (
               <span className="hidden 2xl:inline-block font-mono text-[11px] text-slate-400 shrink-0">
-                GSTIN: {settings.gstin}
+                {tr(lang, 'GSTIN:', 'जीएसटीआईएन:')} {settings.gstin}
               </span>
             )}
             <span className="hidden lg:inline-block px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-mono text-[10px] font-semibold text-amber-300 shrink-0 whitespace-nowrap">
-              {settings.financialYear}
+              {formatFinancialYear(lang, settings.financialYear)}
             </span>
           </div>
         </div>
@@ -698,41 +734,47 @@ export default function App() {
           ))}
         </div>
 
-        {/* Right: Ctrl+K Search, Print Bahi, Health Audit, Live Cash, Mahajani/Western, EN/हिं, Google Sync */}
+        {/* Right: Global Search, Print Bahi, Health Audit, Live Cash, Mahajani/Western, Language Toggle, Google Sync */}
         <div className="flex items-center gap-1.5 shrink-0">
-          {/* Global Command Palette (Ctrl+K) */}
+          {/* Global Command Palette */}
           <button
             type="button"
             onClick={() => setShowCommandPalette(true)}
-            title="Global Search & Command Palette (Ctrl+K)"
-            aria-label="Open Command Palette (Ctrl+K)"
+            title={tr(lang, 'Global Search & Command Palette (Ctrl+K)', 'त्वरित खोज व कमांड पैलेट')}
+            aria-label={tr(lang, 'Open Command Palette', 'त्वरित खोज खोलें')}
             className="h-[28px] px-1.5 rounded bg-slate-800 border border-slate-700 hover:bg-slate-700 text-[11px] font-medium flex items-center gap-1 text-slate-200"
           >
             <Search className="w-3.5 h-3.5 text-amber-400" />
-            <span className="hidden 2xl:inline">Search</span>
-            <kbd className="font-mono text-[10px] px-1 rounded bg-slate-900 border border-slate-700 text-slate-300">
-              Ctrl+K
-            </kbd>
+            <span className={lang === 'hi' ? 'inline' : 'hidden 2xl:inline'}>{t(lang, 'search')}</span>
+            {lang !== 'hi' && (
+              <kbd className="font-mono text-[10px] px-1 rounded bg-slate-900 border border-slate-700 text-slate-300">
+                Ctrl+K
+              </kbd>
+            )}
           </button>
 
           {/* Traditional Bahi Print Engine */}
           <button
             type="button"
             onClick={() => setBahiPrintConfig({ format: 'rokad_panna', date: todayISO() })}
-            title="Print Traditional Bahi (Rokad Panna, Jama Bahi, Nakal Bahi, Day Book)"
-            aria-label="Print Traditional Bahi"
+            title={tr(
+              lang,
+              'Print Traditional Bahi (Rokad Panna, Jama Bahi, Nakal Bahi, Day Book)',
+              'पारंपरिक बही प्रिंट करें (रोकड़ पन्ना, जमा बही, नकल बही, रोजनामचा)'
+            )}
+            aria-label={tr(lang, 'Print Traditional Bahi', 'पारंपरिक बही प्रिंट करें')}
             className="hidden sm:flex h-[28px] px-1.5 rounded bg-slate-800 border border-slate-700 hover:bg-slate-700 text-[11px] font-semibold items-center gap-1 text-slate-200"
           >
             <Printer className="w-3.5 h-3.5 text-slate-300" />
-            <span className="hidden 2xl:inline">Bahi</span>
+            <span className="hidden 2xl:inline">{t(lang, 'bahi')}</span>
           </button>
 
           {/* Data Health & Audit Drawer */}
           <button
             type="button"
             onClick={() => setShowHealthDrawer(true)}
-            title="Data Health & Recompile — Smart Mistake Finder"
-            aria-label="Open Data Health Drawer"
+            title={tr(lang, 'Data Health & Recompile — Smart Mistake Finder', 'डेटा स्वास्थ्य व त्रुटि जांच')}
+            aria-label={tr(lang, 'Open Data Health Drawer', 'डेटा स्वास्थ्य जांच खोलें')}
             className={`hidden md:flex h-[28px] px-1.5 rounded border text-[11px] font-semibold items-center gap-1 ${
               diagnosticIssues.some((i) => i.severity === 'high')
                 ? 'bg-red-950/90 border-red-700 text-red-200 hover:bg-red-900'
@@ -748,11 +790,11 @@ export default function App() {
           {/* Live Cash Ticker */}
           <button
             onClick={() => openAndFocusTab('rokad')}
-            title="Live Cash-in-Hand (Rokad Closing Balance)"
+            title={tr(lang, 'Live Cash-in-Hand (Rokad Closing Balance)', 'वर्तमान हाथ रोकड़ (अंतिम रोकड़ शेष)')}
             className="h-[28px] px-2 rounded bg-emerald-950/90 border border-emerald-700/70 flex items-center gap-1 text-xs whitespace-nowrap"
           >
-            <span className="text-[10px] uppercase tracking-wider text-emerald-300 font-semibold hidden sm:inline">
-              {lang === 'hi' ? 'रोकड़' : 'Cash'}
+            <span className="text-[10px] tracking-wider text-emerald-300 font-semibold hidden sm:inline">
+              {t(lang, 'cash')}
             </span>
             <span className="font-mono tabular-nums font-bold text-emerald-300">
               {formatINR(liveCashInHand)}
@@ -762,20 +804,25 @@ export default function App() {
           {/* Mahajani vs Western Dual Accounting Toggle */}
           <button
             onClick={toggleNotation}
-            title="Switch Accounting Notation (Mahajani Jama/Naam vs Western Dr/Cr)"
+            title={tr(
+              lang,
+              'Switch Accounting Notation (Mahajani Jama/Naam vs Western Dr/Cr)',
+              'लेखा पद्धति बदलें (महाजनी जमा/नाम बनाम नामे/जमा)'
+            )}
             className="hidden sm:flex h-[28px] px-1.5 rounded bg-slate-800 border border-slate-700 hover:bg-slate-700 text-[11px] font-semibold items-center text-slate-200 whitespace-nowrap"
           >
-            <span>{notation === 'mahajani' ? 'Mahajani' : 'Dr / Cr'}</span>
+            <span>{notation === 'mahajani' ? t(lang, 'mahajani') : t(lang, 'westernNotation')}</span>
           </button>
 
-          {/* EN / हिं Language Toggle */}
+          {/* Language Toggle */}
           <button
             onClick={toggleLanguage}
-            title="Toggle English / Hindi"
+            data-testid="language-toggle-btn"
+            title={tr(lang, 'Switch to Hindi', 'अंग्रेज़ी भाषा में बदलें')}
             className="h-[28px] px-1.5 rounded bg-slate-800 border border-slate-700 hover:bg-slate-700 text-[11px] font-semibold flex items-center gap-1 text-amber-300 whitespace-nowrap"
           >
             <Languages className="w-3.5 h-3.5" />
-            <span>{lang === 'en' ? 'EN/हिं' : 'हिं/EN'}</span>
+            <span>{lang === 'en' ? 'EN/हिं' : 'हिन्दी'}</span>
           </button>
 
           {/* Google Sign-In & Live Cloud Sync Status Pill */}
@@ -788,14 +835,14 @@ export default function App() {
 
           {/* Active User Role */}
           <select
-            aria-label="Active User Role"
+            aria-label={tr(lang, 'Active User Role', 'सक्रिय उपयोगकर्ता भूमिका')}
             value={activeUser.id}
             onChange={(e) => handleRequestSwitchUser(e.target.value)}
             className="hidden 2xl:block h-[28px] bg-slate-800 text-slate-200 border border-slate-700 rounded px-1.5 text-[11px] font-medium"
           >
             {settings.users.map((u) => (
               <option key={u.id} value={u.id}>
-                {u.name}
+                {translateLocalUserName(lang, u.name)}
               </option>
             ))}
           </select>
@@ -813,17 +860,16 @@ export default function App() {
           <nav className="flex-1 py-2 px-1.5 space-y-0.5 overflow-y-auto">
             {NAV_ITEMS.map((item) => {
               const isActive = activeTab === item.id;
-              const isAllowed = canAccessModule(item.id, permissions, shopRole).allowed;
+              const isAllowed = canAccessModule(item.id, permissions, shopRole, lang).allowed;
+              const navTitle = lang === 'hi' ? item.labelHi : item.labelEn;
               return (
                 <button
                   key={item.id}
                   onClick={() => openAndFocusTab(item.id)}
                   title={
                     isAllowed
-                      ? lang === 'hi'
-                        ? item.labelHi
-                        : item.labelEn
-                      : `${lang === 'hi' ? item.labelHi : item.labelEn} (Locked for ${SHOP_ROLE_LABELS[shopRole].en})`
+                      ? navTitle
+                      : `${navTitle} (${tr(lang, 'Locked for', 'के लिए प्रतिबंधित')} ${SHOP_ROLE_LABELS[shopRole][lang]})`
                   }
                   className={`w-full h-[34px] px-2 rounded flex items-center justify-between text-xs font-medium transition-colors ${
                     isActive
@@ -836,7 +882,7 @@ export default function App() {
                   <span className="flex items-center gap-2 min-w-0 truncate">
                     {item.icon}
                     {!railCollapsed && (
-                      <span className="truncate">{lang === 'hi' ? item.labelHi : item.labelEn}</span>
+                      <span className="truncate">{navTitle}</span>
                     )}
                   </span>
                   {!railCollapsed && !isAllowed ? (
@@ -857,7 +903,7 @@ export default function App() {
           {!railCollapsed && (
             <div className="p-2 border-t border-slate-800 text-[10px] text-slate-400 space-y-0.5">
               <div className="flex items-center justify-between">
-                <span>Role</span>
+                <span>{t(lang, 'roleLabel')}</span>
                 <span
                   data-testid="sidebar-role-badge"
                   className={`font-semibold ${
@@ -870,23 +916,23 @@ export default function App() {
                           : 'text-slate-200'
                   }`}
                 >
-                  {SHOP_ROLE_LABELS[shopRole].en}
+                  {SHOP_ROLE_LABELS[shopRole][lang]}
                 </span>
               </div>
               <div className="flex items-center justify-between">
-                <span>Prefix</span>
+                <span>{t(lang, 'prefixLabel')}</span>
                 <span className="font-mono text-slate-300">{deviceVoucherPrefix}</span>
               </div>
               {settings.freezeDate && (
                 <div className="flex items-center justify-between text-amber-400">
-                  <span>Frozen ≤</span>
+                  <span>{t(lang, 'frozenUntil')}</span>
                   <span className="font-mono">{settings.freezeDate}</span>
                 </div>
               )}
               <div className="flex items-center justify-between">
-                <span>Trial Bal</span>
+                <span>{t(lang, 'trialBalLabel')}</span>
                 <span className={trialBalance.isBalanced ? 'text-emerald-400 font-semibold' : 'text-red-400 font-semibold'}>
-                  {trialBalance.isBalanced ? 'Balanced' : 'Check'}
+                  {trialBalance.isBalanced ? t(lang, 'balanced') : t(lang, 'unbalanced')}
                 </span>
               </div>
             </div>
@@ -898,7 +944,9 @@ export default function App() {
           <div className="no-print fixed inset-0 z-40 md:hidden flex">
             <div className="w-[220px] bg-[#0F172A] text-[#F8FAFC] h-full p-2 flex flex-col gap-1 shadow-xl">
               <div className="flex items-center justify-between px-2 py-1.5 border-b border-slate-800 mb-1">
-                <span className="font-bold text-amber-400 text-sm">{settings.firmName}</span>
+                <span className="font-bold text-amber-400 text-sm">
+                  {translateFirmName(lang, settings.firmName, settings.firmNameHi)}
+                </span>
                 <button onClick={() => setMobileMenuOpen(false)} className="text-slate-400">
                   <X className="w-4 h-4" />
                 </button>
@@ -944,7 +992,7 @@ export default function App() {
                       <button
                         onClick={(e) => closeTab(tabId, e)}
                         className="ml-0.5 p-0.5 rounded hover:bg-slate-200 text-slate-400 hover:text-slate-800"
-                        title="Close Tab"
+                        title={tr(lang, 'Close Tab', 'टैब बंद करें')}
                       >
                         <X className="w-3 h-3" />
                       </button>
@@ -959,7 +1007,7 @@ export default function App() {
                   const nextClosed = NAV_ITEMS.find((n) => !openTabs.includes(n.id));
                   if (nextClosed) openAndFocusTab(nextClosed.id);
                 }}
-                title="Open another module tab"
+                title={tr(lang, 'Open another module tab', 'नया अनुभाग टैब खोलें')}
                 className="h-[24px] px-1.5 mb-1 rounded text-slate-600 hover:bg-slate-300/70 flex items-center gap-1 text-[11px]"
               >
                 <FilePlus2 className="w-3.5 h-3.5" />
@@ -970,9 +1018,9 @@ export default function App() {
             <div className="hidden lg:flex items-center gap-1.5 shrink-0">
               {splitPane && (
                 <div className="flex items-center gap-1 text-[11px]">
-                  <span className="text-slate-600 font-medium">Right Pane:</span>
+                  <span className="text-slate-600 font-medium">{t(lang, 'rightPane')}</span>
                   <select
-                    aria-label="Split Right Pane Module"
+                    aria-label={tr(lang, 'Split Right Pane Module', 'दायाँ पटल अनुभाग')}
                     value={rightPaneTab}
                     onChange={(e) => setRightPaneTab(e.target.value as ModuleId)}
                     className="h-[24px] px-1.5 rounded border border-[#CBD5E1] bg-white text-xs font-medium"
@@ -1001,10 +1049,10 @@ export default function App() {
                     ? 'bg-[#0F172A] text-amber-300 border-[#0F172A]'
                     : 'bg-white text-slate-700 border-[#CBD5E1] hover:bg-slate-50'
                 }`}
-                title="Toggle Side-by-Side Multi-Tasking Split Pane"
+                title={tr(lang, 'Toggle Side-by-Side Split Pane', 'द्वि-पटल दृश्य चालू/बंद करें')}
               >
                 <Columns2 className="w-3.5 h-3.5" />
-                <span>{splitPane ? 'Split On' : 'Split Pane'}</span>
+                <span>{splitPane ? t(lang, 'splitOn') : t(lang, 'splitPane')}</span>
               </button>
             </div>
           </div>
@@ -1029,9 +1077,10 @@ export default function App() {
         </main>
       </div>
 
-      {/* STATE 1: SIGNED_OUT — Sign in with Google or Continue in Offline Local Mode (NEVER auto-opens Company Setup) */}
+      {/* STATE 1: SIGNED_OUT — Sign in with Google or Continue in Offline Local Mode */}
       {autoSync.onboardingState === 'SIGNED_OUT' && (
         <SignedOutWelcomeModal
+          lang={lang}
           isSupabaseConfigured={autoSync.isSupabaseConfigured}
           isSigningIn={autoSync.isSigningIn}
           authError={autoSync.authError}
@@ -1044,6 +1093,7 @@ export default function App() {
       {/* STATE 2: NEEDS_SHOP_CHOICE — Two-option modal: Create My Shop (Owner) vs Join Shop with Owner's Code (Staff) */}
       {autoSync.onboardingState === 'NEEDS_SHOP_CHOICE' && (
         <ShopOnboardingModal
+          lang={lang}
           profile={autoSync.profile}
           isSupabaseConfigured={autoSync.isSupabaseConfigured}
           canDismiss={!autoSync.needsShopOnboarding}
@@ -1059,6 +1109,7 @@ export default function App() {
       {/* STATE 3: OWNER_COMPANY_SETUP — Triggered ONLY when the user explicitly clicks "Create My Shop (Owner)" */}
       {autoSync.onboardingState === 'OWNER_COMPANY_SETUP' && (
         <CompanySetupModal
+          lang={lang}
           settings={settings}
           isSupabaseConfigured={autoSync.isSupabaseConfigured}
           onCreateOwnerShop={(payload) => autoSync.createShop(payload)}
@@ -1079,7 +1130,9 @@ export default function App() {
             <div className="flex items-center justify-between border-b border-[#CBD5E1] pb-2">
               <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
                 <Lock className="w-4 h-4 text-amber-600" />
-                <span>Enter PIN for {pinTargetUser.name}</span>
+                <span>
+                  {tr(lang, 'Enter PIN for', 'पिन दर्ज करें:')} {translateLocalUserName(lang, pinTargetUser.name)}
+                </span>
               </div>
               <button
                 type="button"
@@ -1090,7 +1143,7 @@ export default function App() {
               </button>
             </div>
             <div className="text-[11px] text-slate-500">
-              Role: <strong>{pinTargetUser.role}</strong>
+              {t(lang, 'roleLabel')}: <strong>{translateLocalUserName(lang, pinTargetUser.role)}</strong>
             </div>
             <input
               type="password"
@@ -1098,7 +1151,7 @@ export default function App() {
               maxLength={8}
               value={pinInput}
               onChange={(e) => setPinInput(e.target.value)}
-              placeholder="Enter 4-digit PIN"
+              placeholder={tr(lang, 'Enter 4-digit PIN', '4-अंकीय पिन दर्ज करें')}
               className="w-full h-[36px] px-3 text-sm font-mono tracking-widest border border-[#CBD5E1] rounded"
             />
             {pinError && <div className="text-xs text-[#B91C1C] font-semibold">{pinError}</div>}
@@ -1108,13 +1161,13 @@ export default function App() {
                 onClick={() => setPinTargetUser(null)}
                 className="h-[32px] px-3 rounded border border-[#CBD5E1] text-xs font-semibold"
               >
-                Cancel
+                {t(lang, 'cancel')}
               </button>
               <button
                 type="submit"
                 className="h-[32px] px-3 rounded bg-[#0F172A] text-white text-xs font-semibold"
               >
-                Unlock Role
+                {tr(lang, 'Unlock Role', 'भूमिका अनलॉक करें')}
               </button>
             </div>
           </form>
