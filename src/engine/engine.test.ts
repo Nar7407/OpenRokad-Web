@@ -2350,6 +2350,24 @@ test('Sync Queue Inspector: unified pending/failed deduplication, banner states,
   assert.equal(itmHi.typeLabel, 'स्टॉक आइटम');
   assert.equal(itmHi.amount, 699);
   assert.ok(!/[A-Za-z]/.test(itmHi.typeLabel));
+  assert.ok(!/[A-Za-z]/.test(itmHi.formattedTime), `Expected pure Hindi time, got "${itmHi.formattedTime}"`);
+
+  const settingsSummaryHi = formatQueuedEventSummary(
+    {
+      envelopeId: 'settings:default',
+      outboxIds: [],
+      entity_type: 'settings',
+      entity_id: 'default',
+      updated_at: 1765630500000,
+      device_id: 'DEV-1',
+      is_deleted: false,
+      sync_status: 'pending',
+      payload: { financialYear: 'FY 2026-27', firmName: 'My Business', firmNameHi: 'मेरा व्यवसाय' },
+    },
+    'hi'
+  );
+  assert.ok(!/[A-Za-z]/.test(settingsSummaryHi.voucherOrId), `Expected pure Hindi FY, got "${settingsSummaryHi.voucherOrId}"`);
+  assert.equal(settingsSummaryHi.detailsLabel, 'मेरा व्यवसाय');
 
   // 4. All new sync queue Hindi dictionary keys have zero Latin letters
   const queueHiKeys = [

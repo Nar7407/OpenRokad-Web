@@ -17,14 +17,13 @@ import {
 } from 'lucide-react';
 import type { AutoSyncController } from '../hooks/useAutoSync';
 import type { Language } from '../types/models';
-import { formatINR } from '../engine/accounting';
 import {
   formatQueuedEventSummary,
   resolveQueueBannerState,
   type FormattedQueuedEvent,
   type QueuedSyncItem,
 } from '../engine/syncQueueHelper';
-import { t, tr } from '../i18n/translations';
+import { formatINR, t, tr } from '../i18n/translations';
 import { GoogleGLogo } from './CloudSyncHeaderControl';
 
 const TYPE_TONE_CLASSES: Record<FormattedQueuedEvent['typeTone'], string> = {

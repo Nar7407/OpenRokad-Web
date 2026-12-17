@@ -4,6 +4,7 @@ import type {
   SyncEnvelope,
   SyncOutboxRecord,
 } from '../types/models';
+import { formatFinancialYear } from '../i18n/translations';
 
 export interface QueuedSyncItem {
   /** Canonical envelope key `${entity_type}:${entity_id}` */
@@ -155,7 +156,18 @@ export function formatQueuedTimestamp(ts: number, lang: Language): string {
     return lang === 'hi' ? 'अज्ञात समय' : 'Unknown time';
   }
   const date = new Date(ts);
-  return date.toLocaleString(lang === 'hi' ? 'hi-IN' : 'en-IN', {
+  if (lang === 'hi') {
+    const dayMonth = date.toLocaleDateString('hi-IN', {
+      day: 'numeric',
+      month: 'short',
+    });
+    const hours24 = date.getHours();
+    const hours12 = hours24 % 12 === 0 ? 12 : hours24 % 12;
+    const mins = String(date.getMinutes()).padStart(2, '0');
+    const period = hours24 < 12 ? 'सुबह' : hours24 < 17 ? 'दोपहर' : hours24 < 20 ? 'शाम' : 'रात';
+    return `${dayMonth}, ${period} ${hours12}:${mins}`;
+  }
+  return date.toLocaleString('en-IN', {
     day: 'numeric',
     month: 'short',
     hour: 'numeric',
@@ -374,7 +386,12 @@ export function formatQueuedEventSummary(
       break;
     }
     case 'settings': {
-      voucherOrId = readString(p, 'financialYear') || 'SETTINGS';
+      const fy = readString(p, 'financialYear');
+      voucherOrId = fy
+        ? formatFinancialYear(lang, fy)
+        : hi
+          ? 'सेटिंग्स'
+          : 'SETTINGS';
       detailsLabel =
         (hi ? readString(p, 'firmNameHi') || readString(p, 'firmName') : readString(p, 'firmName')) ||
         (hi ? 'फर्म सेटिंग्स' : 'Firm Settings');
